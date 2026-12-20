@@ -35,16 +35,23 @@ window.__ModuleLoader__.load({
       reminder: ['媒体阶段已请求至少 3 次。继续读取或回放可能增加费用，可停止读取。', 'At least 3 media requests. Further reads or replay may cost extra. Stop to pause reading.'],
       file: ['本会话文件授权 · 仅主智能体', 'Session grant · main agent only'],
       path: ['工作区相对路径（MP4 / WAV / MP3）', 'Workspace-relative path (MP4 / WAV / MP3)'], example: ['示例/我的 录音.wav', 'samples/my recording.wav'],
-      grant: ['授权视频', 'Grant video access'], choose: ['预选录音', 'Select recording'], select: ['选择文件', 'Select file'],
-      drop: ['也可拖入一个文件，在聊天框只发送 /astra grant，再刷新状态。预选录音不会发送原件。', 'Or drop one file in chat, send only /astra grant, then refresh. Selecting audio does not send it.'],
+      grant: ['授权视频', 'Grant video access'], choose: ['预选录音', 'Select recording'], select: ['使用此路径', 'Use this path'],
+      drop: ['使用聊天附件：关闭面板，在聊天框添加一个 MP4、WAV 或 MP3，只发送 /astra grant。再打开面板，点「刷新状态」。预选录音不会发送原件。', 'Chat attachment: close this panel, attach one MP4, WAV or MP3 and send only /astra grant. Reopen this panel and select Refresh. Selecting audio does not send it.'],
       reviewAudio: ['待确认 · 尚未发送', 'Awaiting confirmation · not sent'],
-      audioWarning: ['发送下方确认消息后，整份录音原件（含元数据）将随问题发给以下目标，可能计费，无法收回。', 'Sending the confirmation message will send the entire original recording including metadata with your question to the destination below. Charges may apply. This cannot be undone.'],
+      recording: ['录音原件', 'Original recording'], destination: ['发送目标', 'Destination'],
+      attachment: ['DSH 附件副本', 'DSH attachment copy'], pathSource: ['本地路径', 'Local path'],
+      encoded: ['编码后', 'Encoded'],
+      replacing: ['新路径尚未生效。请在下方选择新文件，或清空路径再核对原录音。请勿发送旧消息。', 'Select the new file below or clear the path to review the previous recording. Do not send an old confirmation.'],
+      questionHint: ['只写一行问题。修改问题后请重新复制。', 'Enter one question. Copy again after editing.'],
+      invalidQuestion: ['请移除控制字符或已有的确认消息。', 'Remove control characters or an existing confirmation message.'],
+      copying: ['正在复制…', 'Copying…'],
+      audioWarning: ['发送确认消息后，整份录音原件（含元数据）将随问题发给上述目标，可能计费，无法收回。', 'Sending the confirmation message will send the entire original recording including metadata with your question to the destination above. Charges may apply. This cannot be undone.'],
       question: ['听音问题', 'Listening question'], sample: ['例如：录音里提到了哪两组数字？', 'Which two numbers were spoken?'],
       line: ['一次性确认消息', 'One-time confirmation message'],
       copyLine: ['复制确认消息', 'Copy confirmation message'], copied: ['已复制，尚未发送。', 'Copied, not sent yet.'],
       manualCopy: ['无法自动复制，请选中上方整行手动复制。', 'Select and copy the full line above manually.'],
       processing: ['已确认，正在处理。请勿重复提交。', 'Confirmed and processing. Do not resubmit.'],
-      submit: ['核对后复制整行，关闭面板，在本会话聊天框粘贴并发送。无需再附文件。', 'Review and copy the whole line, close this panel, then paste and send it in this chat. Do not reattach the file.'],
+      submit: ['复制整行，关闭面板，只在本会话粘贴并单独发送，不附文件。换文件、线路或会话后请勿使用旧消息。', 'Copy the full line, close the panel and send it alone in this chat without attachments. Discard old messages after switching files, destinations or chats.'],
       staleAudio: ['暂无有效确认码。请刷新状态，必要时重新预选录音。', 'No active confirmation code. Refresh and select the recording again if needed.'],
       ready: ['已放行，请在聊天框提问。', 'Ready. Ask your question in chat.'], paused: ['未放行', 'Not armed'],
       watch: ['放行下一轮', 'Allow next turn'], resume: ['恢复读取', 'Resume'], stop: ['停止读取', 'Stop'], revoke: ['撤销文件授权', 'Revoke file access'],
@@ -74,10 +81,28 @@ window.__ModuleLoader__.load({
       return /\.(?:mp4|wav|mp3)$/i.test(path) && !/["\x00-\x1f\u2028\u2029]/.test(path) ? `grant @"${path}"` : null
     }
 
+    function reviewKey(data) {
+      const {provider, model, baseURL} = data.route
+      return JSON.stringify([data.file, provider, model, baseURL, data.audioNonce])
+    }
+
+    async function copyAudio(message, clipboard) {
+      try {
+        await clipboard().writeText(message)
+        return 'copied'
+      } catch { return 'manualCopy' }
+    }
+
+    function overLimit(data) {
+      return Number.isSafeInteger(data?.audioMaxInlineBytes) && data.audioInfo?.inlineBytes > data.audioMaxInlineBytes
+    }
+
     function audioLine(data, raw) {
       const question = raw.trim()
-      if (!data?.enabled || !data.confirmed || !data.route || data.armed || !/\.(wav|mp3)$/i.test(data.file) ||
-          typeof data.audioNonce !== 'string' || !/^[a-f0-9]{32}$/.test(data.audioNonce) || !question || /[\x00-\x1f\u2028\u2029]/.test(question)) return ''
+      if (!data?.enabled || !data.confirmed || !data.route || data.armed || overLimit(data) || !/\.(wav|mp3)$/i.test(data.file) ||
+          ![data.file, data.route.provider, data.route.model, data.route.baseURL, question].every(value =>
+            typeof value === 'string' && value.trim() && !/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(value)) ||
+          typeof data.audioNonce !== 'string' || !/^[a-f0-9]{32}$/.test(data.audioNonce) || /^确认整份发送\s/.test(question)) return ''
       return `确认整份发送 ${data.audioNonce} ${question}`
     }
 
@@ -111,6 +136,8 @@ window.__ModuleLoader__.load({
         if (typeof data.enabled !== 'boolean' || !['auto', 'manual'].includes(data.mode) ||
             typeof data.confirmed !== 'boolean' || typeof data.armed !== 'boolean' || typeof data.remind !== 'boolean' ||
             (data.route && ![data.route.provider, data.route.model, data.route.baseURL].every(x => typeof x === 'string' && x)) ||
+            (data.audioInfo != null && (!['path', 'attachment'].includes(data.audioInfo.source) ||
+              ![data.audioInfo.bytes, data.audioInfo.inlineBytes].every(n => Number.isSafeInteger(n) && n > 0))) ||
             (data.file != null && typeof data.file !== 'string') || typeof data.notice !== 'string') return {error: t('failed')}
         return {data, time: new Date().toLocaleString()}
       } catch {
@@ -141,25 +168,39 @@ window.__ModuleLoader__.load({
     function AudioReview({data, t, busy}) {
       const [question, setQuestion] = useState('')
       const [feedback, setFeedback] = useState(null)
-      if (!data.audioNonce && data.report?.audioOnly) return h('p', {role: 'status'}, t('processing'))
+      const hint = useId()
+      const line = useRef(null)
+      const copyButton = useRef(null)
+      if (!data.audioNonce && data.report?.audioOnly && ['idle', 'pending'].includes(data.report.status)) return h('p', {role: 'status'}, t('processing'))
+      if (overLimit(data)) return h('p', {role: 'alert', className: 'warning'}, t('audio-limit'), ` (${data.audioInfo.inlineBytes.toLocaleString()} B > ${data.audioMaxInlineBytes.toLocaleString()} B)`)
       if (!audioLine(data, '?')) return h('p', {role: 'status'}, t('staleAudio'))
       const message = audioLine(data, question)
       async function copyMessage() {
-        try {
-          await navigator.clipboard.writeText(message)
-          setFeedback({message, key: 'copied'})
-        } catch { setFeedback({message, key: 'manualCopy'}) }
+        if (!message || busy || feedback === 'copying') return
+        setFeedback('copying')
+        const result = await copyAudio(message, () => navigator.clipboard)
+        setFeedback(result)
+        if (result === 'manualCopy' && line.current && line.current.ownerDocument.activeElement === copyButton.current) {
+          line.current.focus()
+          line.current.select()
+        }
       }
-      return h('section', null,
-        h('strong', null, h('bdi', null, data.file), ' · ', t('reviewAudio')),
+      const invalid = !!question.trim() && !message
+      return h('section', {className: 'audio-review', 'aria-label': t('reviewAudio')},
+        h('strong', null, t('reviewAudio')),
+        h('dl', null,
+          h('dt', null, t('recording')), h('dd', null, h('bdi', null, data.file),
+            data.audioInfo && h('div', null, t(data.audioInfo.source === 'attachment' ? 'attachment' : 'pathSource'),
+              ` · ${data.audioInfo.bytes.toLocaleString()} B · ${t('encoded')} ${data.audioInfo.inlineBytes.toLocaleString()} B`)),
+          h('dt', null, t('destination')), h('dd', {dir: 'ltr'}, h('bdi', null, data.route.provider), ' · ', h('bdi', null, data.route.model), h('br'), `${data.route.baseURL}/responses`)),
         h('p', {className: 'warning'}, t('audioWarning')),
-        h('p', {dir: 'ltr'}, `${data.route.provider} · ${data.route.model}\n${data.route.baseURL}/responses`),
         Number.isSafeInteger(data.audioMaxSeconds) && Number.isSafeInteger(data.audioMaxInlineBytes) &&
           h('p', null, `${t('limits')}: ${data.audioMaxSeconds} s / ${data.audioMaxInlineBytes.toLocaleString()} B`),
-        h('label', null, t('question'), h('input', {type: 'text', autoComplete: 'off', disabled: busy, placeholder: t('sample'), value: question, onChange: e => setQuestion(e.target.value)})),
-        message && !busy && h('label', null, t('line'), h('input', {readOnly: true, dir: 'ltr', value: message, onFocus: e => e.target.select(), onClick: e => e.target.select()})),
-        message && !busy && h('button', {type: 'button', className: 'primary', onClick: copyMessage}, t('copyLine')),
-        feedback?.message === message && !busy && h('p', {role: 'status'}, t(feedback.key)),
+        h('label', null, t('question'), h('input', {type: 'text', autoComplete: 'off', disabled: busy, readOnly: feedback === 'copying', 'aria-describedby': hint, 'aria-invalid': invalid, placeholder: t('sample'), value: question, onChange: e => { setFeedback(null); setQuestion(e.target.value) }})),
+        h('p', {id: hint, role: invalid ? 'alert' : undefined}, t(invalid ? 'invalidQuestion' : 'questionHint')),
+        message && !busy && h('label', null, t('line'), h('textarea', {ref: line, rows: 3, readOnly: true, spellCheck: false, dir: 'ltr', value: message, onFocus: e => e.target.select(), onClick: e => e.target.select()})),
+        h('button', {type: 'button', ref: copyButton, disabled: busy || !message, 'aria-disabled': feedback === 'copying', className: 'primary', onClick: copyMessage}, t('copyLine')),
+        h('p', {role: 'status', className: feedback === 'copied' ? 'success' : 'warning'}, feedback && !busy && t(feedback)),
         message && !busy && h('p', null, t('submit')))
     }
 
@@ -173,7 +214,12 @@ window.__ModuleLoader__.load({
       .astra-media-box section{border-top:1px solid var(--dsw-alias-border-l1);padding-top:10px;margin-top:10px}
       .astra-media-box p{margin:5px 0;color:var(--dsw-alias-label-secondary);white-space:pre-wrap}
       .astra-media-box .warning{color:var(--dsw-alias-state-warn-primary);font-weight:600}
-      .astra-media-box button,.astra-media-box input{box-sizing:border-box;font:inherit;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;padding:4px 9px}
+      .astra-media-box button,.astra-media-box input,.astra-media-box textarea{box-sizing:border-box;font:inherit;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;padding:4px 9px}
+      .astra-media-box textarea{display:block;width:100%;resize:vertical;margin:6px 0;overflow-wrap:anywhere}
+      .astra-media-box .audio-review dd{text-align:start;margin:0;font-weight:600;white-space:pre-wrap}
+      .astra-media-box .audio-review dt{color:var(--dsw-alias-label-secondary)}
+      .astra-media-box .audio-review dd+dt{margin-top:6px}
+      .astra-media-box .success{color:var(--dsw-alias-state-success-primary)}
       .astra-media-box input{min-width:0;flex:1 1 180px}
       .astra-media-box label,.astra-media-box label input{display:block;width:100%;margin-top:6px}
       .astra-media-box button{cursor:pointer}.astra-media-box button:hover:enabled{background:var(--dsw-alias-bg-layer-2)}
@@ -243,17 +289,19 @@ window.__ModuleLoader__.load({
               button('auto', 'auto', {'aria-pressed': !manual}), button('manual', 'manual', {'aria-pressed': manual}),
               button('remind', data.remind ? 'remind-off' : 'remind-on', {'aria-pressed': data.remind})), p('reminderRule')),
           data && !data.enabled && button('enable', 'enable'),
+          data?.enabled && confirmed && /\.(wav|mp3)$/i.test(data.file) && (path.trim()
+            ? h('p', {role: 'status', className: 'warning'}, t('replacing'))
+            : h(AudioReview, {key: reviewKey(data), data, t, busy})),
           data?.report && h(Report, {report: data.report, previous: !data.file, t}),
-          data?.enabled && confirmed && /\.(wav|mp3)$/i.test(data.file) && h(AudioReview, {key: data.audioNonce, data, t, busy}),
           data?.enabled && h('section', null, h('strong', null, t('route')),
             route ? h('p', {dir: 'ltr'}, `${route.provider} · ${route.model}\n${route.baseURL}/responses\nResponses HTTP SSE`) : p('noRoute'),
             confirmed ? row(t('confirmed'), button('unconfirm', 'unconfirm'), p('unconfirmHint')) : route && row(button('confirm', validNonce ? `confirm ${data.nonce}` : null, {className: 'primary'}), p('routeOnly'))),
           data?.enabled && confirmed && h('section', null, h('strong', null, t('file')),
             /\.mp4$/i.test(data.file) && h('p', null, h('bdi', null, data.file), ' · ', t(data.armed ? 'ready' : 'paused')),
             /\.mp4$/i.test(data.file) && !data.armed && button(manual ? 'watch' : 'resume', 'watch', {className: 'primary'}),
-            h('p', null, t('path')),
+            p('drop'), h('p', null, t('path')),
             row(h('input', {type: 'text', spellCheck: false, autoComplete: 'off', disabled: busy, 'aria-label': t('path'), placeholder: t('example'), value: path, onChange: event => setPath(event.target.value)}),
-              button(!line ? 'select' : /\.mp4"$/i.test(line) ? 'grant' : 'choose', line, {className: 'primary'})), p('drop')),
+              button(!line ? 'select' : /\.mp4"$/i.test(line) ? 'grant' : 'choose', line, {className: 'primary'}))),
           h('section', null, h('strong', null, t('api')), p('support'), p('protocol'), p('audioLimit'), p('privacy'),
             h('a', {href: 'https://github.com/tiank01/astra-av-probe', target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer'}, t('probe')), p('probeHint')),
           data && !data.report && p('empty'))))

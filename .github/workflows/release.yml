@@ -1,0 +1,39 @@
+name: Verify and publish Windows bundle
+on:
+  push:
+    tags: ['v0.2.2']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test confirmation boundaries and reproduce ZIP
+        shell: pwsh
+        run: |
+          if ('v' + (Get-Content -Raw astra-native-media/package.json | ConvertFrom-Json).version -ne $env:GITHUB_REF_NAME) { throw 'Tag mismatch' }
+          node --test tests/panel.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -IB scripts/package.py
+  publish:
+    needs: verify
+    runs-on: windows-2025
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Rebuild the checksum-pinned assets
+        run: python -IB scripts/package.py
+      - name: Create stable release without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = 'dist/astra-native-media-0.2.2-win-x64.zip'
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" --verify-tag --latest --title 'Astra 原生音视频 0.2.2 · Windows x64' --notes-file RELEASE.md

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
-import { audioDigest, bind, bindSync, mentions, revoked } from '../media/index.js'
+import { audioIdentity, bind, bindSync, mentions, revoked } from '../media/index.js'
 
 // Commands are read from one freshly appended human event, never reconstructed
 // from conversation text, derived summaries, inherited nodes or replay history.
@@ -72,10 +72,11 @@ export async function snapshotAudio(ctx, session, { paths, files, name }, signal
   if (!binding?.audioFormat || binding.refs.size !== 1) return
   const [[id, original]] = binding.refs
   const ref = {...original}
-  ref.digest = await audioDigest(ref, binding.audioFormat, signal)
+  const {digest, bytes, inlineBytes} = await audioIdentity(ref, binding.audioFormat, signal)
+  ref.digest = digest
   if (!ref.digest || !await binding.valid()) return
   signal?.throwIfAborted()
-  return {...binding, refs: new Map([[id, ref]])}
+  return {...binding, refs: new Map([[id, ref]]), audioInfo: {bytes, inlineBytes, source: files.length ? 'attachment' : 'path'}}
 }
 
 export const audioConfirmation = /^确认整份发送 ([0-9a-f]{32}) (.+)$/u

@@ -131,6 +131,10 @@ async function audioStat(file, format) {
 // Only call on references already selected by the human. This binds the exact
 // bytes; format and decode evidence are checked again before any submission.
 export async function audioDigest(ref, format, signal) {
+  return (await audioIdentity(ref, format, signal)).digest
+}
+
+export async function audioIdentity(ref, format, signal) {
   throwIfAudioAborted(signal)
   try {
     audioFormat(format)
@@ -157,7 +161,7 @@ export async function audioDigest(ref, format, signal) {
           stampFor(await audioStat(file, format)) !== stamp ||
           (digest != null && digest.toLowerCase() !== value)) throw audioFailure('audio-invalid')
       throwIfAudioAborted(signal)
-      return value
+      return { digest: value, bytes, inlineBytes: inlineLength(bytes, format) }
     } finally {
       await handle.close()
       throwIfAudioAborted(signal)

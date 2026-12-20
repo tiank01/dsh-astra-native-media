@@ -183,6 +183,7 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
   function view(s, notice = s.notice || '') {
     return {enabled, mode, remind, route: s.route ?? null, nonce: s.nonce ?? null, confirmed: !!s.confirmed,
       file: s.file ?? null, audioFormat: s.binding?.audioFormat ?? null, audioNonce: s.audioNonce ?? null,
+      audioInfo: s.binding?.audioInfo ?? null,
       audioMaxSeconds, audioMaxInlineBytes, armed: ready(s), notice, report: s.entry?.grant ? s.entry.chain.report() : s.report ?? null}
   }
   async function handle({agent, rawInput, attachments, signal}) {
@@ -282,7 +283,7 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     return reply(view(s))
   }
   ctx.commands.register({name: 'astra', description: 'Astra 原生音视频 · 查看线路、授权 MP4/WAV/MP3、自检或撤销',
-    recordInput: false, input: {hint: 'status / check / grant @"视频.mp4" / stop / revoke', attachments: true},
+    recordInput: false, input: {hint: 'check · grant + 单个 MP4/WAV/MP3 附件 · status · stop · revoke', attachments: true},
     async handler(invocation) {
       try { return await handle(invocation) }
       catch { return error('操作未完成，请检查会话、文件及本地配置。') }
