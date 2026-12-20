@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { Chain, History, step } from '../protocol/index.js'
 import { checkDecoder, decoder, mentions, MiB, revoked } from '../media/index.js'
-import { audioConfirmation, snapshot, snapshotAudio, submitted } from './grants.js'
+import { audioConfirmation, autoVideo, desktopContext, snapshot, snapshotAudio, submitted } from './grants.js'
 import { registerTools } from './tools.js'
 import { selected, transport } from './transport.js'
 
@@ -34,7 +34,8 @@ function render(view) {
   return [notice, `Astra 原生音视频 · ${enabled ? mode === 'auto' ? '自主' : '手动' : '已关闭'} · 仅本地主智能体`,
     route ? `${route.provider} · ${route.model} · ${route.baseURL}/responses\n${api}` : '尚未识别适配线路。请先用 Astra 正常聊天一次，再输入 /astra。',
     warning, probe,
-    nonce && `认可以上线路和传输说明后输入 /astra confirm ${nonce}（不授权文件）。`,
+    enabled && mode === 'auto' && '直接附一个 MP4 或 @引用视频并提问，自动尝试原生读取，仅本轮有效；失败可转普通工具。',
+    nonce && `独立录音或手动授权：认可以上线路和传输说明后输入 /astra confirm ${nonce}（不授权文件）。`,
     confirmed && '线路已确认（/astra unconfirm 可清除）。输入 /astra grant 并附一个 MP4、WAV 或 MP3，或 /astra grant @"路径.wav"。',
     audioNonce && `已预选：${file} · 尚未授权整份发送。核对目标 ${route.baseURL}/responses、原件（含元数据）及可能费用后，另发一条普通消息：确认整份发送 ${audioNonce} <问题>`,
     file && (audioFormat ? !audioNonce && `独立音频：${file} · 一次性确认已使用` :
@@ -129,7 +130,7 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
   }
   function ready(s) { return !!(s.confirmed && s.binding && !s.binding.audioFormat && !s.paused && (mode === 'auto' || s.once)) }
   function pause(s, notice) {
-    if (s.binding?.audioFormat || s.selecting) {
+    if (s.binding?.audioFormat || s.selecting || s.entry?.automatic) {
       clear(s)
       s.notice = notice
       return
@@ -153,7 +154,7 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     clear(s, true)
     s.notice = '实际线路或协议已变，旧授权已清除。请重新确认。'
   }
-  function observe(agent, entry, route, body) {
+  function observe(agent, entry, route, body, latest) {
     const s = live.get(agent)
     if (s.route && !selected(route, s.route)) mismatch(agent, entry)
     if (!Array.isArray(body.input) || body.stream !== true || body.store === true || body.previous_response_id ||
@@ -165,6 +166,31 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
       s.route = Object.freeze(route)
       s.nonce = randomBytes(6).toString('hex')
     }
+    // Implicit video access belongs to this user turn only. Never promote it
+    // to the persistent route confirmation used by /grant or original audio.
+    if (s.entry === entry && entry.automatic && !entry.grant) {
+      if (latest?.role !== 'user' || latest.id !== entry.automatic.id ||
+          !selected(agent.model.current(), route) || !ctx.tools.getAll(agent).some(t => t.name === step)) {
+        clear(s)
+        s.notice = '未发起原生读取：用户消息、当前模型或回执工具不匹配。'
+        return
+      }
+      entry.grant = entry.automatic.binding
+      s.file = entry.automatic.name
+      s.notice = '本轮自动尝试原生视频；仅向当前 Astra 线路按需提供声画。'
+    }
+  }
+  function endAutomatic(s, notice) {
+    clear(s)
+    s.notice = notice
+  }
+  function fallback(agent, entry, reason) {
+    const s = live.get(agent)
+    if (!entry.automatic || s?.entry !== entry || !entry.grant) throw Error('Video turn no longer active')
+    entry.chain.diagnostics.fail(null, reason)
+    endAutomatic(s, reason === 'decode' ? '原生视频解码失败，已切回普通工具。' : '线路拒绝原生视频请求，已切回普通工具。')
+    s.report.fallback = true
+    return ensure(agent).chain
   }
   function failed(agent, entry, reason) {
     const s = live.get(agent)
@@ -295,12 +321,42 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
   }, 'Release Astra session permissions')
   if (!enabled) return
   ctx.on('session/event', (session, event) => {
-    const agent = ctx.agents.get(session.id), s = live.get(agent)
-    if (!s || agent.session !== session) return
-    if (event.type === 'model/selection') return clear(s, true)
+    const agent = ctx.agents.get(session.id)
+    if (agent?.session !== session) return
+    if (event.type === 'model/selection') {
+      if (live.has(agent)) clear(live.get(agent), true)
+      return
+    }
     if (event.type !== 'user/message') return
+    if (event.surfaceOp === 'append' && !event.sourceEventSeqs?.length && desktopContext(event.data)) return
     const {source, content} = event.data
     const human = source?.kind === 'user' && event.surfaceOp === 'append' && !event.sourceEventSeqs?.length
+    let s = live.get(agent)
+    if (s?.entry?.automatic) {
+      clear(s)
+      s.notice = '有新的消息，本轮自动视频访问已取消。'
+    }
+    if (human && mode === 'auto' && eligible(agent) && event.data.id && !s?.selecting && !s?.binding?.audioFormat) {
+      const request = autoVideo(content)
+      if (request) {
+        s = state(agent)
+        clear(s)
+        try {
+          const binding = snapshot(ctx, session, request)
+          if (!binding || binding.audioFormat) throw Error('Video not bound')
+          // Keep the reference on the human path mention, not the last
+          // user-role item (often a Desktop clock or skill reminder).
+          const path = request.paths[0]?.path
+          if (path) binding.refs = new Map([...binding.refs].map(([id, ref]) => [id, {...ref, marker:path}]))
+          s.history.boundary(session.deriveMessages())
+          const entry = ensure(agent)
+          entry.automatic = {id:event.data.id, name:request.name, binding}
+          s.report = undefined
+        } catch { s.notice = '未能绑定本次视频，保留普通工具。' }
+        return
+      }
+    }
+    if (!s) return
     if (human && event.data.id !== s.audioMessage) s.audioMessage = undefined
     if (!(s.binding || s.selecting)) return
     const text = content.filter(p => p.type === 'text').map(p => p.text).join('\n')
@@ -353,6 +409,11 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     if (!s.busy) {
       s.audioMessage = undefined
       if (s.entry?.audio) return finishAudio(agent, s.entry)
+      if (s.entry?.automatic) {
+        const {requests, frames, audio} = s.entry.chain.report()
+        return endAutomatic(s, !requests ? '本轮未发起原生视频请求，文件已解绑。' :
+          !frames && !audio.length ? '已提供原生视频工具，但没有声画回传。' : '本轮已回传原生视频片段，文件已解绑。')
+      }
       s.entry?.chain.cache.clear()
       if (s.entry?.grant) {
         if (s.entry.chain.interrupted) pause(s, '本次读取未完成，请查看状态后手动放行。')
@@ -365,16 +426,16 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
       }
     }
   }, global)
-  // The command, unlike a chat message, precedes tool capture. Don't surface
-  // the control even to non-Responses adapters before seeing a real endpoint.
-  registerTools(ctx, a => eligible(a) && !!live.get(a)?.route && !live.get(a)?.binding?.audioFormat, a => {
+  // The loop freezes its executor registry before the first user event. Keep
+  // the proxy resolvable; the guard still denies execution without a grant.
+  registerTools(ctx, a => eligible(a) && (mode === 'auto' || !!live.get(a)?.route) && !live.get(a)?.binding?.audioFormat, a => {
     const entry = current(a)
     return !!entry?.grant && !entry.audio
   })
   const detach = transport(ctx, isLoop, ensure, current, agent => {
     const s = live.get(agent)
     if (s) changed(s)
-  }, undefined, {accept: options => options.model === model, endpoint, observe, mismatch, failed, finishAudio, audioError,
+  }, undefined, {accept: options => options.model === model, endpoint, observe, mismatch, failed, fallback, finishAudio, audioError,
     audio: agent => { const entry = live.get(agent)?.entry; if (entry?.audio) return entry },
     consumed: (agent, messageId) => !!messageId && messageId === live.get(agent)?.audioMessage})
   ctx.effect(() => detach, 'Release Astra scoped transport')

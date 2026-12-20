@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
-import {submitted} from '../astra-native-media/src/host/grants.js'
+import {autoVideo, desktopContext, submitted} from '../astra-native-media/src/host/grants.js'
 
 // Test the command boundary of the actual browser script without rendering,
 // installing a plugin, or emulating React, the DOM or a DSH session.
@@ -23,9 +23,30 @@ test('client is lazy, session-keyed, has a fixed optional link and no polling', 
   assert.match(source, /referrerPolicy: 'no-referrer'/)
 })
 
-test('first-use guidance starts with a local check and distinguishes it from provider support', () => {
-  assert.match(copy.start[0], /首次使用先点「本地自检」/)
-  assert.match(copy.start[1], /^Start with Local check/)
+test('one explicit viewing request binds one MP4, not an unrelated file operation', () => {
+  const ask = text => autoVideo([{type:'text', text}])
+  assert.equal(ask('请看视频开头的画面\n@"演示 一.mp4"').paths[0].path, '演示 一.mp4')
+  for (const text of ['只改名 @a.mp4', '不要观看 @a.mp4', '看视频 @a.mp4 @b.mp4', '听一下 @a.mp3']) assert.equal(ask(text), undefined)
+  const attachment = {name:'demo.mp4'}
+  assert.equal(autoVideo([{type:'file', attachment}, {type:'text', text:'请看这个视频'}]).files[0], attachment)
+})
+
+test('Desktop reminders are identified by source, not by quoted content', () => {
+  const content = [{type:'text', text:'<system-reminder>example</system-reminder>'}]
+  for (const kind of ['runtime-context','skill-catalog','time-context']) assert.equal(desktopContext({source:{kind}, content}), true)
+  assert.equal(desktopContext({source:{kind:'user'}, content}), false)
+  assert.equal(desktopContext({source:{kind:'time-context'}, content:[{type:'file'}]}), false)
+})
+
+test('automatic mode explains the scope, potential fees and separate recording consent', () => {
+  for (const locale of [0, 1]) {
+    assert.match(copy.start[locale], /MP4/)
+    assert.match(copy.automatic[locale], /GPT-6\.3 Astra.*HTTPS Responses.*\/astra grant/)
+    assert.match(copy.otherFlows[locale], /WAV \/ MP3/)
+  }
+  assert.match(copy.videoCost[0], /可能计费/)
+  assert.match(copy.videoCost[1], /may cost money/)
+  assert.match(copy.optionalCheck[0], /遇到解码问题/)
   assert.match(copy.localPass[0], /线路能力需另行确认/)
   assert.match(copy.localFail[1], /did not pass/)
   assert.match(copy.noRoute[0], /GPT-6.3 Astra/)

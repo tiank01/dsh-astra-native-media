@@ -1,6 +1,6 @@
 // Transport scoping adapted from dsh-responses-media (MIT, see NOTICE.txt).
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { redactHandles } from './grants.js'
+import { desktopContext, redactHandles } from './grants.js'
 import { focusRequested, step } from '../protocol/index.js'
 
 export const offlineRoute = Object.freeze({provider: 'offline', model: 'gpt-6.3-astra', baseURL: 'https://offline.invalid/v1'})
@@ -32,7 +32,8 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
     const agent = ctx.agents.get(options.sessionId)
     if (!agent || ctx.agents.currentInitiator() !== agent) return next()
     const audioEntry = preview?.audio(agent)
-    const latest = options.messages?.findLast(message => ['user', 'assistant', 'tool'].includes(message.role))
+    const latest = options.messages?.findLast(message => ['user', 'assistant', 'tool'].includes(message.role) &&
+      (audioEntry || message.role !== 'user' || !desktopContext(message)))
     if (audioEntry) {
       if (!selected(options, audioEntry.audio.route) || current(agent) !== audioEntry) {
         preview.mismatch(agent, audioEntry)
@@ -53,7 +54,7 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
     }
     const entry = audioEntry ?? ensure(agent)
     if (!entry) return next()
-    const state = { agent, entry, audio: entry.audio, session: options.sessionId, signal: options.signal,
+    const state = { agent, entry, audio: entry.audio, latest, session: options.sessionId, signal: options.signal,
       provider: options.provider, model: options.model }
     return (async function* () {
       let iterator
@@ -119,14 +120,15 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
         if (state.claimed) throw Error('Duplicate audio request')
         state.claimed = true
       }
-      const body = JSON.parse(init?.body ?? await request.clone().text())
+      const original = init?.body ?? await request.clone().text()
+      const body = JSON.parse(original)
       if (body.model !== state.model) {
         if (state.audio) throw Error('Audio model changed')
         return previous(input, init)
       }
       if (preview) {
         if (current(agent) !== entry || state.signal?.aborted || stopped) throw Error('Session changed')
-        if (!state.audio) preview.observe(agent, entry, {provider: state.provider, model: state.model, baseURL: state.endpoint}, body)
+        if (!state.audio) preview.observe(agent, entry, {provider: state.provider, model: state.model, baseURL: state.endpoint}, body, state.latest)
       }
       const grant = entry.grant
       // Leave clean chat untouched. Schema removal alone never attaches a
@@ -159,14 +161,41 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
       }
       await check()
       if (state.audio && staleTail) throw Error('Stale media receipt')
-      const active = !!state.audio || (!staleTail && (!chain.exclusive || focusRequested(body)))
+      const firstVideo = entry.automatic && !chain.report().requests && state.latest?.role === 'user' && state.latest.id === entry.automatic.id
+      // A clock update may follow the tool receipt. Only shorten the lookup
+      // view after a verified tool tail; preserve every reminder on the wire.
+      const lastOutput = entry.automatic && state.latest?.role === 'tool' ? body.input.findLastIndex(item => item.type === 'function_call_output') : -1
+      const focus = lastOutput >= 0 && body.input.slice(lastOutput + 1).every(item => item.role === 'user')
+        ? {input:body.input.slice(0, lastOutput + 1)} : body
+      const active = !!state.audio || (!staleTail && (firstVideo || !chain.exclusive || focusRequested(focus)))
       state.active = active
+      // Reconstruct from the adapter request, never from a partially prepared
+      // media payload. One ordinary pass; do not retry an uncertain network send.
+      async function ordinary(reason) {
+        await check()
+        const plain = JSON.parse(original)
+        const cleanChain = preview.fallback(agent, entry, reason)
+        state.active = false
+        state.sent = true
+        entry.history.filter(plain, cleanChain)
+        cleanChain.withoutMedia(plain)
+        redactHandles(ctx, agent.session, plain)
+        plain.instructions = [plain.instructions, reason === 'decode' ? '本次原生视频解码失败。' : '当前线路未接受本次原生视频请求。',
+          '请继续用现有普通工具处理用户明确要求的内容，例如本地按需抽帧；遵守用户限制，不额外上传原件，不把替代结果说成原生读取。'].filter(Boolean).join('\n')
+        return previous(input, {...init, headers, body: JSON.stringify(plain), redirect: 'error'})
+      }
       if (state.audio) {
         const {confirmation, question} = state.audio
         await chain.prepare(body, grant.refs, signal, {confirmation, question})
-      } else if (active) await chain.prepare(body, grant.refs, signal)
-      else chain.withoutMedia(body, true)
-      redactHandles(ctx, agent.session, body, state.audio && body.input.findLast(item => item.role === 'user'))
+      } else if (active) {
+        await chain.prepare(body, grant.refs, signal)
+        if (firstVideo) body.instructions += '\n用户明确要求查看这条消息所附的视频。先调用 video_read 核实所需的声画再回答；若仅测试能力，取开头几秒即可。'
+        if (entry.automatic && body.input.some(item => /^video_(read|metadata)_call_output$/.test(item.type) && typeof item.output === 'string') &&
+            !body.input.some(item => item.type === 'video_read_call_output' && (item.output?.frames?.length || item.output?.audio?.audio_url))) {
+          return await ordinary('decode')
+        }
+      } else chain.withoutMedia(body, !entry.automatic)
+      redactHandles(ctx, agent.session, body, state.audio && body.input.findLast(item => item.role === 'user'), active && !!entry.automatic)
       const payload = JSON.stringify(body)
       await check()
       signal.throwIfAborted()
@@ -174,6 +203,10 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
       if (!active) return previous(input, { ...init, headers, body: payload })
       if (preview) chain.dispatch(body)
       const response = await previous(input, { ...init, headers, body: payload, signal, redirect: 'error' })
+      if (entry.automatic && [400, 413, 415, 422, 501].includes(response.status)) {
+        await response.body?.cancel().catch(() => {})
+        return await ordinary(response.status === 413 ? 'capacity' : 'request-rejected')
+      }
       return chain.stream(response, signal)
     } catch (error) {
       if (state.audio) throw failure(state, error)

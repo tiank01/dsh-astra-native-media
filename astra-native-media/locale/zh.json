@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Astra 原生音视频 · 0.2.2",
-    "description": "当前主会话按需看 MP4、听片内声音。首次使用先运行 /astra check，默认复用 Desktop 运行时及 Windows 媒体组件。独立 WAV、MP3 须逐次确认，整份原件（含元数据）随问题发送给所示服务商。发送与回放可能计费，撤销无法收回已发内容。要求 Windows x64、DSH Desktop 0.3.0-rc.4 标准模式及支持 video_read 或 input_audio 的 Responses HTTP SSE 线路。自检不验证线路。"
+    "title": "Astra 原生音视频 · 0.2.5",
+    "description": "GPT-6.3 Astra 本地主会话直接附一个 MP4 或 @引用并提问，默认仅本轮自动尝试原生视频；线路拒绝或解码失败可切回普通工具。画面和片内声音按需发给当前服务商，可能计费。手动模式可关闭自动接入。独立 WAV、MP3 仍须确认整份发送（含元数据）。要求 Windows x64、DSH Desktop 0.3.0-rc.4 标准模式和适配的 Responses HTTP SSE 线路。"
   }
 }

@@ -39,6 +39,39 @@ export function submitted(raw, attachments) {
   return { name: basename(path), paths: [{path}], files: [] }
 }
 
+// Desktop appends these as user-role messages. Never infer the source from
+// reminder text: a real user can also type <system-reminder> or paste a path.
+export function desktopContext(message) {
+  return ['runtime-context', 'skill-catalog', 'time-context'].includes(message?.source?.kind) &&
+    Array.isArray(message.content) && message.content.every(part => part.type === 'text')
+}
+
+// Desktop renders a chip but submits @path or @"path with spaces" in text.
+// Never infer intent from the filename or pick among multiple sources.
+export function autoVideo(content) {
+  if (!Array.isArray(content) || content.some(p => !['text', 'file'].includes(p?.type))) return
+  const files = content.filter(p => p.type === 'file')
+  let text = content.filter(p => p.type === 'text').map(p => p.text).join('\n').trim()
+  let request
+  if (files.length) {
+    if (text.includes('@') || !/\.mp4$/i.test(files[0].attachment?.name)) return
+    request = submitted('', files)
+  } else {
+    if (text.indexOf('@') !== text.lastIndexOf('@')) return
+    const match = /(?<![\w.])@(?:"([^"\r\n]+\.mp4)"|“([^”\r\n]+\.mp4)”|([^\s"“”`<>|?*，。；：！？、]+?\.mp4))(?=$|[\s,，。；;:：!！?？)）、]|\p{Script=Han})/iu.exec(text)
+    if (!match) return
+    request = submitted(`@"${match[1] || match[2] || match[3]}"`, [])
+    text = text.replace(match[0], ' 视频 ')
+  }
+  if (!request || revoked(text) || /[`“”"]|^\s*[>\/]|\/astra\b|示例|举例|例如|命令|改名|重命名|整理|移动|删除|复制|转码|压缩|文件名|文件大小|视频大小|元数据|\b(?:example|rename|move|delete|organize|convert|compress|metadata)\b/imu.test(text)) return
+  const prompt = text.replace(/\s+/g, '')
+  if (/(?:不要|不用|不必|无需|不许|不得|别|禁止|勿|不允许|不准|拒绝|不想|不再|不能|不可以|不[发读看听传]|停止|暂停|撤销|仅本地|只在本地)(?!(?:深究|细讲|详细分析))/.test(prompt.replaceAll('能不能', '能否')) || /\b(?:not|never|without|don['’]t|no|offline|locally)\b/iu.test(text)) return
+  if (/(?:看|听|读|播放|分析|描述|总结)(?:一下|看|听|下)?(?:这个|这段|视频的?)?(?:前|后|第|开头|结尾|最初|最后)(?:[\d.一二三四五六七八九十几]+(?:秒|分钟|帧)|部分|的?画面|的?声音)|(?:视频|画面|片中|片里|开头|结尾|旁白|字幕)(?:里|中|都|主要|到底|的|在|是|讲|说|放|有|出现|展示|演|了|着){0,8}(?:什么|啥|哪些|谁|哪种)|(?:请|帮我|直接)?(?:看一?看|看看|听听|总结一下|转写一下|讲解一下)(?:这个|这段|它)[。！？?！]*$/u.test(prompt)) return request
+  if (/^(?:视频[，。；：、,]*)?(?:你能否?|请|请帮我|帮我)?(?:直接|原生)*(?:看一看|听一听|看看|听听|看一下|听一下|总结一下|看到|听到|看|听)(?:吗|么)?[。！？?！]*$/u.test(prompt)) return request
+  if (/观看|看(?:看|一下|到|见|一看|下|完|懂)?(?:这(?:个|段)?|该|此|里面的|的)?(?:视频|画面|声画|音视频|内容)|听(?:听|一下|到|见|一听|下|懂)?(?:这(?:个|段)?|该|此|里面的|的)?(?:视频|声音|音频|旁白|录音|内容)|(?:总结|概括|描述|分析|解读|转写|识别)(?:一下|下)?(?:这(?:个|段)?|该|此)?(?:视频|画面|声画|音频|内容)|视频(?:里|中)?(?:讲了什么|说了什么|有什么|总结|内容是什么)|^(?:请|帮我|请帮我)?(?:看看|听听|看一下|听一下|总结一下)[。！？?！]*$/u.test(prompt) ||
+      /\b(?:watch|listen to|summari[sz]e|describe|see|hear|transcribe)\s+(?:(?:this|the|that)\s+)?(?:video|audio|clip|视频)/iu.test(text)) return request
+}
+
 export function snapshot(ctx, session, { paths, files, name }) {
   const cwd = ctx.workingDirectory.get(session) || session.header.cwd
   const candidates = [...paths]
@@ -84,14 +117,16 @@ export const audioConfirmation = /^确认整份发送 ([0-9a-f]{32}) (.+)$/u
 // DSH's file handle text includes the absolute read-only path and delegation
 // guidance. Keep that information and one-time audio codes local, even on
 // later ordinary turns after revocation. Never mutate the frozen Session.
-export function redactHandles(ctx, session, body, keep) {
+export function redactHandles(ctx, session, body, keep, hideVideo = false) {
   if (!Array.isArray(body.input)) return false
   const markers = new Map()
   for (const msg of session.deriveMessages?.() ?? []) {
     if (msg.role !== 'user' || msg.source?.kind !== 'user') continue
-    const request = command({type: 'user/message', surfaceOp: 'append', data: msg})
-    const audio = msg.content.filter(p => p.type === 'file' && /\.(wav|mp3)$/i.test(p.attachment?.name))
-    for (const [file, kind] of [...(request?.files ?? []).map(file => [file, 'MP4']), ...audio.map(p => [p.attachment, 'audio'])]) {
+    const explicit = command({type: 'user/message', surfaceOp: 'append', data: msg})?.files
+    for (const {type, attachment: file} of msg.content) {
+      if (type !== 'file') continue
+      const kind = /\.(wav|mp3)$/i.test(file?.name) ? 'audio' : 'MP4'
+      if (kind === 'MP4' && (!/\.mp4$/i.test(file?.name) || !(hideVideo || explicit?.includes(file)))) continue
       const marker = ctx.llm.fileRequestText(file)
       if (marker) markers.set(marker, `[Local ${kind} attachment; access requires a current grant.]`)
     }

@@ -387,6 +387,8 @@ class Media:
             self.duration = float(v.duration * v.time_base)
         if self.duration <= 0:
             raise Diagnostic('The duration could not be determined.')
+        self.video_end = (float(((v.start_time or 0) + v.duration) * v.time_base) - self.origin
+                          if v.duration else self.duration)
         if not need_geometry:
             return
         self.coded = v.width, v.height
@@ -526,13 +528,18 @@ class Media:
         # Leave space for the JSON envelope and per-frame timestamps/keys.
         remaining = 512 * MIB - 4096
         output = {}
-        if 'frames' in modes:
+        # Clip frames only. Mixed reads can include an audio-only tail, but
+        # must not manufacture a still by extending the last visible frame.
+        picture_end = min(b, self.video_end)
+        if 'frames' in modes and a < picture_end:
             output['frames'] = []
-            for row in self.requested_images(a, b, call.get('frames')):
+            for row in self.requested_images(a, picture_end, call.get('frames')):
                 remaining -= len(row['image_url']) + 128
                 if remaining < 0:
                     raise Diagnostic(SMALLER)
                 output['frames'].append(row)
+        elif 'frames' in modes and ('audio' not in modes or self.audio is None):
+            raise Diagnostic('No visible frame in this interval. Try an earlier interval or audio only.')
         if 'audio' in modes and self.audio is not None:
             audio = self.sound(a, b, remaining)
             if audio is not None:
@@ -589,6 +596,7 @@ class WindowsMedia(Media):
     def __init__(self, source, timeline):
         self.source = source
         self.duration = timeline['duration']
+        self.video_end = timeline['video_end']
         self.track = timeline['audio_start'], timeline['audio_end']
         has_audio = None not in self.track
         if bool(source.has_audio) != has_audio:

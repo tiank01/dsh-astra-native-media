@@ -481,8 +481,6 @@ class MP4:
         first, last = self.composition(tables, samples, media_len)
         timing = self.edit(trak.get(b'edts'), video, track_len, movie_scale, media_scale, first, last)
         require(timing[0] < timing[1])
-        require(not video or Fraction(movie_len, movie_scale) - timing[1] <= rounding(movie_scale),
-                'Video does not cover the MP4 timeline.')
         return tid, video, timing, self.chunks(tables, sizes, mdat, nal_size)
 
     def user_data(self, box):
@@ -506,7 +504,7 @@ class MP4:
         tracks = moov.get(b'trak', [])
         require(1 <= len(tracks) <= 2, 'Expected one video track and at most one audio track.')
         ids, seen, ranges = set(), set(), []
-        audio_start = audio_end = audio_media_start = video_media_start = None
+        audio_start = audio_end = audio_media_start = video_media_start = video_end = None
         for track in tracks:
             tid, video, timing, chunks = self.track(track, root[b'mdat'], scale, length)
             require(tid not in ids and video not in seen, 'Ambiguous MP4 tracks.')
@@ -514,24 +512,36 @@ class MP4:
             seen.add(video)
             ranges.append(chunks)
             if video:
+                video_end = timing[1]
                 video_media_start = float(timing[2])
             else:
-                audio_start, audio_end, audio_media_start = map(float, timing)
+                audio_start, audio_end, audio_media_start = timing
         require(True in seen, 'MP4 has no video track.')
+        # A muxer may end AAC a little later than video. Keep the original
+        # movie-tick tolerance unless validated, contiguous audio accounts
+        # for the entire short tail. Never infer coverage from mvhd alone.
+        duration = Fraction(length, scale)
+        if duration - video_end > rounding(scale):
+            require(duration - video_end <= Fraction(1, 10) and audio_start is not None
+                    and audio_start <= video_end and duration - audio_end <= rounding(scale),
+                    'Unsupported or uncovered MP4 tail.')
         last = root[b'mdat'][0]
         for start, end in merge(*ranges):
             require(start >= last, 'Overlapping MP4 media chunks.')
             last = end
-        result = {'duration': length / scale, 'audio_start': audio_start, 'audio_end': audio_end}
+        if audio_start is not None:
+            audio_start, audio_end, audio_media_start = map(float, (audio_start, audio_end, audio_media_start))
+        result = {'duration': float(duration), 'audio_start': audio_start, 'audio_end': audio_end}
         if media_starts:
-            result.update(audio_media_start=audio_media_start, video_media_start=video_media_start)
+            result.update(audio_media_start=audio_media_start, video_media_start=video_media_start,
+                          video_end=float(video_end))
         return result
 
 
 def inspect_mp4(data: bytes, *, media_starts=False) -> dict:
     """Return movie duration and audio presentation bounds in seconds.
 
-    With media_starts, include source-media time for each track's first
+    With media_starts, include the exclusive video end and source-media time for each track's first
     presented instant, so the Windows fallback can translate native times
     to the movie timeline without relying on native edit-list support.
     Requires immutable bytes; does no path, network, or decoder operations.

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Astra native audio and video · 0.2.2",
-    "description": "Read selected MP4 frames and audio in the root chat. Start with /astra check to test the bundled Desktop runtime and Windows codecs. Each WAV or MP3 requires confirmation to send the entire original, including metadata, to the shown provider with your question. Sending and replay may incur charges. Revocation cannot recall sent data. Requires Windows x64, DSH Desktop 0.3.0-rc.4 Standard mode and Responses HTTP SSE with video_read or input_audio. The offline check cannot verify provider support."
+    "title": "Astra native audio and video · 0.2.5",
+    "description": "Attach or @mention one MP4 and ask GPT-6.3 Astra to watch it. Auto mode tries native video for that turn, with ordinary tools available on rejection or decode failure. Selected frames and sound go to the current provider and may incur charges. Choose manual mode to opt out. WAV and MP3 still require confirmation of the entire original including metadata. Requires Windows x64, DSH Desktop 0.3.0-rc.4 Standard mode and compatible Responses HTTP SSE."
   }
 }
