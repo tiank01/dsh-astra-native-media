@@ -1,0 +1,4 @@
+- insert:
+    - id: astra-native-media
+      name: '@local/dsh-astra-native-media'
+      config: {}

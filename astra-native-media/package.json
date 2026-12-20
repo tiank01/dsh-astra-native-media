@@ -1,0 +1,55 @@
+{
+  "name": "@local/dsh-astra-native-media",
+  "version": "0.2.2-dev.4",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "dsh": "0.3.0-rc.4"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "NOTICE.txt",
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/en.json",
+    "locale/zh.json",
+    "src/host/grants.js",
+    "src/host/preview.js",
+    "src/host/tools.js",
+    "src/host/transport.js",
+    "src/media/decode.py",
+    "src/media/mp4_guard.py",
+    "src/media/winmf.py",
+    "src/media/index.js",
+    "src/media/requirements.txt",
+    "src/protocol/audio.js",
+    "src/protocol/diagnostics.js",
+    "src/protocol/index.js",
+    "src/protocol/policy.js",
+    "src/protocol/stream.js"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

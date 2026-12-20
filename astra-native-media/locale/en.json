@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Astra native audio and video preview · 0.2.2-dev.4",
+    "description": "Read selected MP4 frames and audio in the root chat. Start with /astra check to test the bundled Desktop runtime and Windows codecs. Each WAV or MP3 requires confirmation to send the entire original, including metadata, to the shown provider with your question. Sending and replay may incur charges. Revocation cannot recall sent data. Requires Windows x64, DSH Desktop 0.3.0-rc.4 Standard mode and Responses HTTP SSE with video_read or input_audio. The offline check cannot verify provider support."
+  }
+}

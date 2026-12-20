@@ -1,0 +1,3 @@
+# Baseline tested with Windows x64 CPython 3.12.14; no runtime is bundled.
+av==16.1.0
+Pillow==12.3.0
