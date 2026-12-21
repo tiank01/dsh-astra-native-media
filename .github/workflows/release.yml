@@ -4,10 +4,10 @@ on:
     branches: [main]
     paths: ['.github/workflows/release.yml']
   workflow_dispatch:
-concurrency: publish-v0.2.5
+concurrency: publish-v0.3.0-alpha.3
 env:
-  RELEASE_TAG: v0.2.5
-  RELEASE_COMMIT: 76db98c67bc3f359719547ec917332cabc0fe15b
+  RELEASE_TAG: v0.3.0-alpha.3
+  RELEASE_COMMIT: bea3263a5f6c2b519387522a937456c862b3fede
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: refs/tags/v0.2.5
+          ref: refs/tags/v0.3.0-alpha.3
           persist-credentials: false
       - name: Test confirmation boundaries and reproduce ZIP
         shell: pwsh
@@ -36,15 +36,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: refs/tags/v0.2.5
+          ref: refs/tags/v0.3.0-alpha.3
           persist-credentials: false
       - name: Rebuild the checksum-pinned assets
         run: |
           if ((git rev-parse HEAD) -ne $env:RELEASE_COMMIT) { throw 'Unexpected release commit' }
           python -IB scripts/package.py
-      - name: Create stable release without replacing existing assets
+      - name: Publish the approved alpha.3 as a full release without replacing assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = 'dist/astra-native-media-0.2.5-win-x64.zip'
-          gh release create $env:RELEASE_TAG $zip "$zip.sha256" --verify-tag --latest --title 'Astra 原生音视频 0.2.5 · Windows x64' --notes-file RELEASE.md
+          $zip = 'dist/astra-native-media-0.3.0-alpha.3-win-x64.zip'
+          gh release create $env:RELEASE_TAG $zip "$zip.sha256" --verify-tag --latest --title 'Astra 原生音视频 0.3.0-alpha.3 · Windows x64' --notes-file RELEASE.md
