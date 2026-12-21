@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-astra-native-media",
-  "version": "0.2.5",
+  "version": "0.3.0-alpha.3",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -48,7 +48,9 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-api-remotes",
-        "@deepseek-ai/dsh-client-locale"
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
       ]
     }
   }

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { hash, MiB } from '../media/index.js'
-import { diagnose } from './diagnostics.js'
+import { diagnose, explicitRejection } from './diagnostics.js'
 import { resume, step } from './policy.js'
 
 const video = item => ['video_metadata_call', 'video_read_call'].includes(item?.type)
@@ -61,13 +61,13 @@ function proxy(value, tag) {
 
 export function projectStream(chain, response, signal) {
   if (!response.ok) {
-    chain.diagnostics.fail(null, diagnose(response.status))
+    chain.diagnostics.fail(null, diagnose(response.status), 'request')
     void response.body?.cancel().catch(() => {})
     if (response.status === 304) return new Response(null, {status: 304})
     return Response.json({error: {message: `Media HTTP ${response.status}: ${diagnose(response.status)}`}}, {status: response.status})
   }
   if (!response.body || !/^text\/event-stream$/i.test(response.headers.get('content-type')?.split(';')[0].trim())) {
-    chain.diagnostics.fail(null, 'invalid-stream')
+    chain.diagnostics.fail(null, 'invalid-stream', 'response')
     void response.body?.cancel().catch(() => {})
     throw Error('Expected Responses SSE')
   }
@@ -150,13 +150,17 @@ export function projectStream(chain, response, signal) {
     let e
     try { e = JSON.parse(data) } catch { throw Error('Malformed Responses SSE') }
     if (!object(e) || !type(e.type) || (event && event !== 'message' && event !== e.type)) throw Error('Invalid Responses event')
+    if (/^response\.(?:video_|function_call_arguments\.)/.test(e.type) || video(e.item)) {
+      chain.diagnostics.phase('parameters')
+    } else if (e.type.startsWith('response.output_text.') || e.item?.type === 'message') {
+      chain.diagnostics.phase('answer')
+    } else if (chain.diagnostics.stats.activeStage === 'waiting' && !snapshots.has(e.type)) {
+      chain.diagnostics.phase('response')
+    }
     if (failures.has(e.type)) {
       const failure = e.response?.error ?? e.error ?? e
-      if (chain.audioFormat && failure.code === 'unsupported_input_audio') chain.diagnostics.fail(null, 'audio-rejected')
-      if (!chain.audioFormat && (failure.code === 'unsupported_video_read' ||
-          (failure.code === 'unsupported_tool' && failure.param === 'video_read'))) {
-        chain.diagnostics.fail(null, 'video-rejected')
-      }
+      const reason = explicitRejection(failure, !!chain.audioFormat)
+      if (reason) chain.diagnostics.fail(null, reason, 'response')
       throw Error('Unsuccessful terminal')
     }
     const completed = e.type === 'response.completed'
@@ -280,7 +284,7 @@ export function projectStream(chain, response, signal) {
       before = []
       return receipt
     })
-    if (chain.exclusive && !chain.audioFormat && !pending.length && response.output.some(x => x.type === 'message' &&
+    if (chain.exclusive && !chain.nativeOnly && !chain.audioFormat && !pending.length && response.output.some(x => x.type === 'message' &&
         x.content?.some(p => p.type === 'output_text' && p.text.trim().endsWith(resume)))) {
       const exit = proxy('resume', 'exit_' + hash(response.id).slice(0, 20))
       delayed.push({index: response.output.length, events: callEvents(response.output.length, exit)})
@@ -364,7 +368,7 @@ export function projectStream(chain, response, signal) {
         }
       } catch (error) {
         if (!closed) {
-          chain.diagnostics.fail(error, 'invalid-stream')
+          chain.diagnostics.fail(error, 'invalid-stream', 'response')
           ctrl.error(error)
           stop(true)
         }

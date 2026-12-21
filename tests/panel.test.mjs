@@ -4,11 +4,11 @@ import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 import {autoVideo, desktopContext, submitted} from '../astra-native-media/src/host/grants.js'
 
-// Test the command boundary of the actual browser script without rendering,
+// Exercise the command boundary of the actual browser script without rendering,
 // installing a plugin, or emulating React, the DOM or a DSH session.
 const source = readFileSync(new URL('../astra-native-media/client.js', import.meta.url), 'utf8')
 const helpers = source.slice(source.indexOf('const copy ='), source.indexOf('function Report('))
-const {copy, grantLine, audioLine, reviewKey, copyAudio, begin, execute, shouldRemind, reportRows} = runInNewContext(`${helpers}\n;({copy,grantLine,audioLine,reviewKey,copyAudio,begin,execute,shouldRemind,reportRows})`)
+const {copy, grantLine, audioLine, reviewKey, copyAudio, begin, execute, shouldRemind, reportRows, reportLabel, watchStatus, statusChannel, reloadActions, freshCommandView, disconnectedView} = runInNewContext(`${helpers}\n;({copy,grantLine,audioLine,reviewKey,copyAudio,begin,execute,shouldRemind,reportRows,reportLabel,watchStatus,statusChannel,reloadActions,freshCommandView,disconnectedView})`)
 const client = executeFn => ({remote: {commands: {execute: executeFn}}})
 const t = key => key
 
@@ -23,33 +23,49 @@ test('client is lazy, session-keyed, has a fixed optional link and no polling', 
   assert.match(source, /referrerPolicy: 'no-referrer'/)
 })
 
-test('one explicit viewing request binds one MP4, not an unrelated file operation', () => {
-  const ask = text => autoVideo([{type:'text', text}])
-  assert.equal(ask('请看视频开头的画面\n@"演示 一.mp4"').paths[0].path, '演示 一.mp4')
-  for (const text of ['只改名 @a.mp4', '不要观看 @a.mp4', '看视频 @a.mp4 @b.mp4', '听一下 @a.mp3']) assert.equal(ask(text), undefined)
-  const attachment = {name:'demo.mp4'}
-  assert.equal(autoVideo([{type:'file', attachment}, {type:'text', text:'请看这个视频'}]).files[0], attachment)
-})
-
-test('Desktop reminders are identified by source, not by quoted content', () => {
-  const content = [{type:'text', text:'<system-reminder>example</system-reminder>'}]
-  for (const kind of ['runtime-context','skill-catalog','time-context']) assert.equal(desktopContext({source:{kind}, content}), true)
-  assert.equal(desktopContext({source:{kind:'user'}, content}), false)
-  assert.equal(desktopContext({source:{kind:'time-context'}, content:[{type:'file'}]}), false)
-})
-
-test('automatic mode explains the scope, potential fees and separate recording consent', () => {
+test('both locales lead with one MP4 and a viewing request, not a command', () => {
   for (const locale of [0, 1]) {
     assert.match(copy.start[locale], /MP4/)
+    assert.match(copy.exampleVideo[locale], /@"[^\"]+\.mp4"/)
     assert.match(copy.automatic[locale], /GPT-6\.3 Astra.*HTTPS Responses.*\/astra grant/)
     assert.match(copy.otherFlows[locale], /WAV \/ MP3/)
   }
+  assert.match(copy.automatic[0], /本轮.*无需确认/)
+  assert.match(copy.automatic[1], /this turn only.*No route confirmation/)
   assert.match(copy.videoCost[0], /可能计费/)
   assert.match(copy.videoCost[1], /may cost money/)
+  assert.match(copy.videoFallback[0], /只测原生.*普通工具.*取消后不会重试.*刷新状态/)
+  assert.match(copy.videoFallback[1], /normal tools.*Cancelling does not retry/)
+  assert.match(copy.otherFlows[0], /每次.*明确确认/)
+  assert.match(copy.otherFlows[1], /explicit confirmation each time/)
+  const opening = source.slice(source.indexOf('opening.current++'), source.indexOf("}}, t('title'))"))
+  assert.match(opening, /showModal/)
+  assert.doesNotMatch(opening, /\b(?:run|execute)\(/)
+})
+
+test('local check stays optional and separate from provider support', () => {
   assert.match(copy.optionalCheck[0], /遇到解码问题/)
+  assert.match(copy.optionalCheck[1], /if decoding fails/)
   assert.match(copy.localPass[0], /线路能力需另行确认/)
   assert.match(copy.localFail[1], /did not pass/)
   assert.match(copy.noRoute[0], /GPT-6.3 Astra/)
+})
+
+test('the bundle page keeps shortcut visibility independent of native-only policy and never grants media', () => {
+  assert.match(source,/configForms\.get\('astra-native-media'\)/)
+  assert.match(source,/plugins\.bundle\.config/)
+  assert.match(source,/return show && sessionId && allowed/)
+  const pref = source.slice(source.indexOf('const form = ctx.configForms'), source.indexOf('function Dock('))
+  assert.match(pref,/showDock === true/)
+  assert.match(pref,/form\.set\('showDock', !checked\)/)
+  assert.match(pref,/form\.set\('nativeOnlyVideo', !strict\)/)
+  assert.match(pref,/nativeOnlyVideo === true/)
+  assert.doesNotMatch(pref,/commands\.execute|grantLine\(|audioLine\(|\.set\('enabled'/)
+  for (const i of [0,1]) {
+    assert.match(copy.quickAudio[i],/WAV.*MP3/)
+    assert.match(copy.dockHint[i],/MP4.*WAV.*MP3/)
+    assert.ok(copy.strictHint[i] && copy.nativeOnlyVideo[i])
+  }
 })
 
 test('both locales distinguish explicit audio, video and generic request rejections', () => {
@@ -83,6 +99,19 @@ test('grant commands reject other formats, quotes and control characters', () =>
   }
 })
 
+test('recording guidance distinguishes inline and decoded limits; pending formats cannot be selected or confirmed', () => {
+  for (const locale of [0, 1]) {
+    assert.match(copy.audioLimit[locale], /20 .*50 MiB.*64 MiB/)
+    assert.match(copy.unsupportedAudio[locale], /WAV.*MP3/)
+  }
+  const route = {provider:'test', model:'astra', baseURL:'https://example.invalid'}
+  for (const ext of ['M4A', 'webm', 'ogg', 'pcm', 'flac']) {
+    const file = `访谈 01.${ext}`
+    assert.equal(grantLine(`@"${file}"`), null)
+    assert.equal(audioLine({enabled:true, confirmed:true, route, file, audioNonce:'a'.repeat(32)}, '听录音'), '')
+  }
+})
+
 test('confirmation needs a selected recording, a confirmed route and a single question', () => {
   const route = {provider: 'test', model: 'astra', baseURL: 'https://example.invalid'}
   const data = {enabled: true, confirmed: true, route, armed: false, audioNonce: '123456abcdef7890'.repeat(2), file: '中文 录音.MP3'}
@@ -110,6 +139,17 @@ test('copy reports success only after writing, with manual fallback on unavailab
   assert.deepEqual(writes, ['one line'])
   for (const get of [() => undefined, () => { throw Error() }, () => ({writeText: async () => { throw Error() }})]) {
     assert.equal(await copyAudio('one line', get), 'manualCopy')
+  }
+})
+
+test('a completed response is not evidence of a video read', () => {
+  const result = {status:'completed', calls:0, frames:0, audio:[], metadataCount:0}
+  for (const [change, expected] of [[{},'notCalled'], [{calls:1,metadataCount:1},'metadataOnly'],
+    [{calls:1},'noMedia'], [{calls:1,frames:1},'framesOnly'], [{calls:1,audio:[[0,1]]},'soundOnly'],
+    [{calls:1,frames:1,audio:[[0,1]]},'bothTracks'], [{status:'failed'},'error'],
+    [{status:'failed',fallback:true},'restored'], [{audioOnly:true,calls:1},'done']]) {
+    assert.equal(reportLabel({...result,...change}), expected)
+    assert.ok(copy[expected].every(Boolean))
   }
 })
 
@@ -147,13 +187,82 @@ test('stop or revoke supersedes a late snapshot, never races a write or another 
   }
 })
 
-test('cost reminders require a current file, opt-in and at least three media requests', () => {
+test('cost reminders read only current turn media, even after unlinking its file', () => {
   assert.equal(shouldRemind(null), false)
   assert.equal(shouldRemind({remind: true, report: null}), false)
-  assert.equal(shouldRemind({file: null, remind: true, report: {requests: 4}}), false)
+  assert.equal(shouldRemind({file: null, remind: true, report: {requests: 4}}), true)
+  assert.equal(shouldRemind({file: null, remind: true, previousReport: {requests: 4}}), false)
   assert.equal(shouldRemind({file: 'a.mp4', remind: false, report: {requests: 4}}), false)
   assert.equal(shouldRemind({file: 'a.mp4', remind: true, report: {requests: 2}}), false)
   assert.equal(shouldRemind({file: 'a.mp4', remind: true, report: {requests: 3}}), true)
   assert.equal(shouldRemind({file: 'a.wav', remind: true, report: {audioOnly: true, calls: 1, requests: 3}}), false)
   assert.equal(shouldRemind({file: 'b.mp3', remind: true, report: {audioOnly: true, calls: 4, requests: 2}}), false)
+})
+
+test('only an open panel consumes its stream, rejects late replies and disposes immediately', async () => {
+  const first = Promise.withResolvers(), next = Promise.withResolvers(), delivered = Promise.withResolvers()
+  let disposed = 0, failed = 0
+  const snapshot = {enabled:true, mode:'auto', confirmed:false, armed:false, remind:true, notice:''}
+  const seen = []
+  const close = watchStatus(() => ({dispose:() => disposed++, async *[Symbol.asyncIterator]() {
+    yield await first.promise
+    yield await next.promise
+  }}), data => { seen.push(data); delivered.resolve() }, () => failed++)
+  first.resolve(snapshot)
+  await delivered.promise
+  close()
+  assert.equal(disposed, 1)
+  next.resolve({...snapshot, notice:'late frame'})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, [snapshot])
+  assert.equal(failed, 0)
+})
+
+test('a dormant session is a neutral status frame, not a transport failure', async () => {
+  const delivered = Promise.withResolvers(), reported = Promise.withResolvers()
+  const frame = {waitingForSession:true}
+  const close = watchStatus(() => ({dispose() {}, async *[Symbol.asyncIterator]() { yield frame }}),
+    data => delivered.resolve(data), () => reported.resolve('failed'))
+  try { assert.deepEqual(await Promise.race([delivered.promise, reported.promise]), frame) }
+  finally { close() }
+})
+
+test('each preference save reconnects once with no stale grant and after close cannot reopen', () => {
+  const starts = [], stops = []
+  const channel = statusChannel(value => { starts.push(value); return () => stops.push(value) })
+  channel.connect()
+  const updated = {data:{enabled:false, file:null, confirmed:false, nonce:null}}
+  channel.connect(updated)
+  channel.dispose()
+  channel.connect({data:{file:'stale.mp4'}})
+  assert.deepEqual(starts,[undefined, updated])
+  assert.deepEqual(stops,[undefined, updated])
+  assert.deepEqual([...reloadActions],['auto','manual','enable','disable','remind-on','remind-off'])
+  assert.match(source,/reloadActions\.has\(action\)[\s\S]*?reconnect\.current\(freshCommandView\(result\)\)/)
+  assert.match(source,/setStatus\('error'\); setView\(disconnectedView\)/)
+})
+
+test('a failed reconnect discards streamed grants but keeps a newly returned manual command snapshot', () => {
+  const stale = {source:'stream',data:{nonce:'old-code',confirm:false}}
+  assert.equal(disconnectedView(stale).data,undefined)
+  const checked = freshCommandView({data:{nonce:null,confirmed:true,file:'grant.mp4'}})
+  assert.equal(disconnectedView(checked),checked)
+  assert.match(source,/statusKind\.current !== 'live'\) setView\(freshCommandView\(result\)\)/)
+})
+
+test('an explicit MP4 with a task works without viewing keywords, not unrelated file operations', () => {
+  const ask = text => autoVideo([{type:'text', text}])
+  for (const q of ['请看视频开头的画面', '为什么最后温度一直升高？', '列出参数和单位']) {
+    assert.equal(ask(`${q} @"演示 一.mp4"`).paths[0].path, '演示 一.mp4')
+  }
+  for (const text of ['只改名 @a.mp4', '不要观看 @a.mp4', '看视频 @a.mp4 @b.mp4', '听一下 @a.mp3']) assert.equal(ask(text), undefined)
+  const attachment = {name:'demo.mp4'}
+  assert.equal(autoVideo([{type:'file', attachment}, {type:'text', text:'请看这个视频'}]).files[0], attachment)
+})
+
+test('Desktop reminders are identified by source, not by quoted content', () => {
+  const content = [{type:'text', text:'<system-reminder>example</system-reminder>'}]
+  for (const kind of ['runtime-context','skill-catalog','time-context']) assert.equal(desktopContext({source:{kind}, content}), true)
+  assert.equal(desktopContext({source:{kind:'user'}, content}), false)
+  assert.equal(desktopContext({source:{kind:'time-context'}, content:[{type:'file'}]}), false)
 })

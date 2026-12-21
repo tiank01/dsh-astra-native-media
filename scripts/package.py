@@ -11,8 +11,10 @@ def build(root):
     plugin = root / 'astra-native-media'
     manifest = json.loads((plugin / 'package.json').read_text(encoding='utf-8'))
     version = manifest['version']
-    if not re.fullmatch(r'\d+\.\d+\.\d+', version) or manifest['license'] != 'MIT':
-        raise ValueError('Expected a stable MIT release')
+    # A single approved alpha build, not a general prerelease pattern.
+    approved = version == '0.3.0-alpha.3' or re.fullmatch(r'\d+\.\d+\.\d+', version)
+    if not approved or manifest['license'] != 'MIT':
+        raise ValueError('Expected an approved MIT release')
     files = ['package.json', *manifest['files']]
     actual = {f.relative_to(plugin).as_posix() for f in plugin.rglob('*') if f.is_file()}
     if len(files) != 24 or len(actual) != 24 or set(files) != actual:

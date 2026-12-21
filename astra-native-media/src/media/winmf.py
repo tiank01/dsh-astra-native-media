@@ -85,8 +85,9 @@ _H264 = _format(int.from_bytes(b'H264', 'little'))
 _RGB32, _PCM, _FLOAT, _MP3, _AAC = (_format(code) for code in (22, 1, 3, 0x55, 0x1610))
 _VIDEO_STREAM, _AUDIO_STREAM = 0xfffffffc, 0xfffffffd
 _ALL_STREAMS, _MEDIA_SOURCE = 0xfffffffe, 0xffffffff
-_MIME = {'mp4': 'video/mp4', 'mp3': 'audio/mpeg', 'wav': 'audio/wav'}
-_NATIVE_AUDIO = {'mp4': (bytes(_AAC),), 'mp3': (bytes(_MP3),), 'wav': (bytes(_PCM), bytes(_FLOAT))}
+_MIME = {'mp4': 'video/mp4', 'm4a': 'audio/mp4', 'mp3': 'audio/mpeg', 'wav': 'audio/wav'}
+_NATIVE_AUDIO = {'mp4': (bytes(_AAC),), 'm4a': (bytes(_AAC),), 'mp3': (bytes(_MP3),),
+                 'wav': (bytes(_PCM), bytes(_FLOAT))}
 
 
 def _check(hr, action):
@@ -174,7 +175,7 @@ class _Native:
 
 
 def _matches_kind(data, kind):
-    if kind == 'mp4':
+    if kind in ('mp4', 'm4a'):
         return len(data) >= 16 and data[4:8] == b'ftyp'
     if kind == 'wav':
         return data[:4] in (b'RIFF', b'RF64', b'BW64') and data[8:12] == b'WAVE'
@@ -211,17 +212,20 @@ def _visible_origin(media_type, coded, visible):
 class Reader:
     """An open source and its metadata; exhaust or close each modal iterator before the next."""
 
-    def __init__(self, data: bytes, kind: str):
+    def __init__(self, data: bytes, kind: str, *, single_use=False):
         if (not isinstance(data, bytes) or not 0 < len(data) <= 0xffffffff
                 or not isinstance(kind, str) or kind not in _MIME or not _matches_kind(data, kind)):
             raise MediaFoundationError('Unsupported in-memory media input')
         self._data, self._kind = data, kind
+        self._single_use = single_use
         self._reader, self._thread = P(), None
         self._iterating = False
         self.width = self.height = self.fps = self.duration = 0
         self.has_audio = False
 
     def __enter__(self):
+        if self._data is None:
+            raise MediaFoundationError('Single-use reader cannot be reopened')
         if self._thread is not None or self._iterating:
             raise MediaFoundationError('Reader is already open')
         self._native = api = _Native()
@@ -268,6 +272,8 @@ class Reader:
             memory.value = api.stream(self._data, len(self._data))
             if not memory:
                 raise MediaFoundationError('Create media memory stream')
+            if self._single_use:
+                self._data = None  # SHCreateMemStream copies its initialization buffer.
             _check(api.byte_stream(memory, B(stream)), 'Create media byte stream')
             _method(stream, 0, 'Get media byte stream attributes', (PG, PP), B(_ATTRIBUTES), B(stream_attrs))
             _method(stream_attrs, 25, 'Set media byte stream type', (PG, W), B(_CONTENT_TYPE), _MIME[self._kind])
@@ -305,6 +311,12 @@ class Reader:
                 num, den = ratio >> 32, ratio & 0xffffffff
                 self.fps = num / den if den else 0
         self._audio_rate = self._audio_channels = 0
+        if self._kind == 'm4a':
+            # Inspect the actual stream list, not only the first-audio alias.
+            # At this point the container preflight has already required one track.
+            with self._native_type(0) as media_type, self._native_type(1, optional=True) as extra:
+                if extra is not None or bytes(_optional_attribute(media_type, 10, _MAJOR, GUID)) != bytes(_AUDIO):
+                    raise MediaFoundationError('Expected one native audio stream')
         with self._native_type(_AUDIO_STREAM, optional=self._kind == 'mp4') as media_type:
             self.has_audio = media_type is not None
             if self.has_audio:
@@ -379,11 +391,16 @@ class Reader:
         _method(self._reader, 8, 'Seek media', (PG, PV), B(_NULL_GUID), B(value))
         return value.value.signed
 
-    def images(self, start_seconds):
+    def images(self, start_seconds, *, box=None):
         """Yield sequential (native PTS seconds, RGB image), with optional preroll."""
         self._require_open()
         if self._kind == 'mp4':
-            yield from self._samples(_VIDEO_STREAM, start_seconds)
+            if box is None:
+                box = (0, 0, self.width, self.height)
+            if not (isinstance(box, tuple) and len(box) == 4 and all(type(v) is int for v in box)
+                    and 0 <= box[0] < box[2] <= self.width and 0 <= box[1] < box[3] <= self.height):
+                raise MediaFoundationError('Invalid visible crop')
+            yield from self._samples(_VIDEO_STREAM, start_seconds, box=box)
 
     def audio(self, start_seconds):
         """Yield (native PTS seconds, PCM16LE mono, source sample rate)."""
@@ -392,13 +409,20 @@ class Reader:
             for pts, pcm in self._samples(_AUDIO_STREAM, start_seconds):
                 yield pts, pcm, self._audio_rate
 
-    def _samples(self, stream, start_seconds):
+    def original_aac(self, rate, channels):
+        """Decode every M4A sample from the beginning, retaining source layout."""
+        self._require_open()
+        if self._kind != 'm4a' or (rate, channels) != (self._audio_rate, self._audio_channels):
+            raise MediaFoundationError('Unexpected AAC source layout')
+        yield from self._samples(_AUDIO_STREAM, None, original_aac=True)
+
+    def _samples(self, stream, start_seconds, *, original_aac=False, box=None):
         if self._iterating:
             raise MediaFoundationError('Media iterators must be used sequentially')
         self._iterating = True
         try:
             layout = self._configure(stream)
-            position = self._seek(start_seconds)
+            position = 0 if start_seconds is None else self._seek(start_seconds)
             previous = None
             while True:
                 self._require_open()
@@ -408,6 +432,11 @@ class Reader:
                             C.POINTER(I64), PP), stream, 0, None, B(flags), B(timestamp), B(sample))
                     if flags.value & 1:  # MF_SOURCE_READERF_ERROR
                         raise MediaFoundationError('Decode media sample')
+                    if self._kind == 'm4a':
+                        # New stream, native type change, stream tick, or a
+                        # decoded type change after the initial notification.
+                        if flags.value & 0x54 or (previous is not None and flags.value & 0x20):
+                            raise MediaFoundationError('Unexpected discontinuity in AAC stream')
                     if flags.value & 0x30:  # native/current type changed (including initial notification)
                         current = self._layout(stream)
                         if previous is not None and layout != current:
@@ -420,11 +449,11 @@ class Reader:
                         with _out() as buffer:
                             _method(sample, 41, 'Get decoded sample buffer', (PP,), B(buffer))
                             if stream == _VIDEO_STREAM:
-                                decoded = self._rgb(buffer, layout)
+                                decoded = self._rgb(buffer, layout, box)
                             else:
                                 raw = _bytes(buffer)
                                 if raw:
-                                    decoded = _mono(raw, layout)
+                                    decoded = raw if original_aac else _mono(raw, layout)
                 if decoded is not None:
                     if previous is not None and timestamp.value < previous:
                         raise MediaFoundationError('Decoded media timestamps are out of order')
@@ -437,7 +466,7 @@ class Reader:
         finally:
             self._iterating = False
 
-    def _rgb(self, buffer, layout):
+    def _rgb(self, buffer, layout, box):
         coded_width, coded_height, x, y, stride = layout
         with _out() as surface:
             hr = _call(buffer, 0, HR, (PG, PP), B(_BUFFER2D2), B(surface))
@@ -456,7 +485,10 @@ class Reader:
                     if not (coded_width * 4 <= abs(pitch.value) and base.value <= start
                             and end <= base.value + length.value and end - start <= MAX_BUFFER):
                         raise MediaFoundationError('Invalid decoded video surface')
-                    return self._image(C.string_at(start, end - start), pitch.value)
+                    # Borrow only the checked visible span while locked. Pillow
+                    # frombytes copies the requested RGB pixels before unlock.
+                    raw = (C.c_ubyte * (end - start)).from_address(start)
+                    return self._image(memoryview(raw), pitch.value, box)
                 finally:
                     _method(surface, 4, 'Unlock video surface', ())
             if (hr & 0xffffffff) != 0x80004002:  # E_NOINTERFACE
@@ -464,13 +496,15 @@ class Reader:
         raw = _bytes(buffer)
         physical_row = y if stride > 0 else coded_height - (y + self.height)
         offset = physical_row * abs(stride) + x * 4
-        return self._image(raw[offset:], stride)
+        return self._image(memoryview(raw)[offset:], stride, box)
 
-    def _image(self, raw, stride):
+    def _image(self, raw, stride, box):
         pitch = abs(stride)
         if len(raw) < (self.height - 1) * pitch + self.width * 4:
             raise MediaFoundationError('Truncated decoded video surface')
-        return Image.frombytes('RGB', (self.width, self.height), raw, 'raw',
+        left, top, right, bottom = box
+        offset = (top if stride > 0 else self.height - bottom) * pitch + left * 4
+        return Image.frombytes('RGB', (right - left, bottom - top), raw[offset:], 'raw',
                                'BGRX', pitch, 1 if stride > 0 else -1)
 
 

@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { Chain, History, step } from '../protocol/index.js'
+import { audioHistoryInstructions, Chain, History, step, videoHistoryInstructions } from '../protocol/index.js'
+import { Diagnostics, wholeTurn } from '../protocol/diagnostics.js'
 import { checkDecoder, decoder, mentions, MiB, revoked } from '../media/index.js'
-import { audioConfirmation, autoVideo, desktopContext, snapshot, snapshotAudio, submitted } from './grants.js'
+import { audioConfirmation, audioRefusal, autoVideo, desktopContext, mediaQuestion, mediaReference, multipleVideos, nativeOnly, publicAudioFormat, recordingRequest, snapshot, snapshotAudio, submitted, videoFileTask, videoRefusal } from './grants.js'
 import { registerTools } from './tools.js'
 import { selected, transport } from './transport.js'
 
@@ -10,8 +11,16 @@ const api = 'Responses HTTP SSE · MP4 画面与片内声音：客户端 video_r
 const warning = '普通聊天不代表支持原生音视频。MP4 按需发送画面与片内声音，回看可能增加用量。独立音频需另行确认：整份原文件（含原有元数据）将发往当前已确认的供应商和模型，可能增加费用。停止、撤销不能收回已发送的数据。'
 const probe = '可选检测（联网可能计费）：https://github.com/tiank01/astra-av-probe'
 const error = text => ({kind: 'error', text})
-export function audioError(reason) {
-  if (reason?.code === 'audio-limit') return '独立音频超过时长或大小限制，未发送。请自行裁剪或转换后重新授权。'
+const audioSize = bytes => bytes >= MiB && bytes % MiB === 0 ? `${bytes / MiB} MiB（${bytes} 字节）` : `${bytes} 字节`
+const audioLimitInfo = (seconds, bytes) => seconds && bytes
+  ? `当前上限：${seconds} 秒、${audioSize(bytes)}内联数据（含 Base64 和前缀）；接口另有每请求合计 64 MiB 解码音频上限。不自动分段。`
+  : '独立音频上限配置无效，请核对时长和内联大小设置。'
+export function audioError(reason, {sent, limits} = {}) {
+  if (reason?.name === 'AbortError') return sent ? '录音请求已停止，已发送的数据无法收回，不会自动重试。' : '本次操作已取消，录音未发送。'
+  if (reason?.code === 'audio-declined') return '未确认整份发送，录音未发送。'
+  if (reason?.code === 'audio-ui') return '无法显示发送确认，录音未发送。请在本地标准主会话重试，或使用 /astra 手动授权。'
+  if (reason?.code === 'audio-route') return '实际线路已变，独立音频未发送。请重新确认。'
+  if (reason?.code === 'audio-limit') return `独立音频超过时长或大小限制，未发送。${limits ?? ''}请自行裁剪或转换后重新授权。`
   if (reason?.code === 'audio-invalid') return '无法核实独立音频的格式、内容或文件身份，未发送。请核对原件或自行转换后重新授权。'
 }
 const settings = new Map([['auto', {mode: 'auto'}], ['manual', {mode: 'manual'}],
@@ -29,27 +38,35 @@ export function endpoint({baseURL}) {
 }
 
 function render(view) {
-  const {enabled, mode, route, nonce, confirmed, file, audioFormat, audioNonce, armed, notice, report: r} = view
+  const {enabled, mode, route, nonce, confirmed, file, audioFormat, audioNonce, armed, notice, report: r, previousReport} = view
   const usage = n => n ?? '未知'
+  const capable = value => ({unknown:'未验证', accepted:'请求已完成（不代表理解）', rejected:'线路明确拒绝'})[value] ?? '未验证'
   return [notice, `Astra 原生音视频 · ${enabled ? mode === 'auto' ? '自主' : '手动' : '已关闭'} · 仅本地主智能体`,
-    route ? `${route.provider} · ${route.model} · ${route.baseURL}/responses\n${api}` : '尚未识别适配线路。请先用 Astra 正常聊天一次，再输入 /astra。',
-    warning, probe,
-    enabled && mode === 'auto' && '直接附一个 MP4 或 @引用视频并提问，自动尝试原生读取，仅本轮有效；失败可转普通工具。',
-    nonce && `独立录音或手动授权：认可以上线路和传输说明后输入 /astra confirm ${nonce}（不授权文件）。`,
+    route ? `${route.provider} · ${route.model} · ${route.baseURL}/responses\n${api}` : '尚未识别适配线路。自动模式可直接附文件提问；手动授权请先用 Astra 正常聊天一次，再输入 /astra。',
+    `线路能力 · 普通聊天：${capable(view.capabilities.chat)}；原生视频：${capable(view.capabilities.video)}；独立录音：${capable(view.capabilities.audio)}`, warning, probe,
+    enabled && mode === 'auto' && `同一条消息附一个 MP4 或 @引用视频并提问，仅本轮有效。${view.nativeOnlyVideo ? '已开启“只测原生”：自动视频失败时不回退到普通工具。' : '写“只测原生”可禁止本轮自动回退。'}`,
+    enabled && mode === 'auto' && '听录音：直接附一份 WAV 或 MP3 并提问，弹窗确认一次即可。无需预选或复制确认码。',
+    nonce && `仅手动授权需要：认可以上线路和传输说明后输入 /astra confirm ${nonce}（不授权文件）。`,
     confirmed && '线路已确认（/astra unconfirm 可清除）。输入 /astra grant 并附一个 MP4、WAV 或 MP3，或 /astra grant @"路径.wav"。',
     audioNonce && `已预选：${file} · 尚未授权整份发送。核对目标 ${route.baseURL}/responses、原件（含元数据）及可能费用后，另发一条普通消息：确认整份发送 ${audioNonce} <问题>`,
     file && (audioFormat ? !audioNonce && `独立音频：${file} · 一次性确认已使用` :
       `当前授权：${file} · ${armed ? '已就绪' : '已暂停，/astra watch 放行'}`),
-    r && `${file ? '当前文件' : '上次请求（文件已解绑）'} · ${r.status} ${r.reason || ''} · ${r.audioOnly ? '独立音频' : `${r.frames} 帧 · 音频(秒) ${r.audio.map(x => x.join('–')).join('、') || '无'} · 回看 ${r.reviews} 次`}`,
-    r && `媒体阶段请求 ${r.requests}，完整响应 ${r.completed}，${r.audioOnly ? '整份提交' : '原生调用'} ${r.calls}；输入/输出 Token ${usage(r.inputTokens)}/${usage(r.outputTokens)}（非媒体净费用）`,
-    file && !audioFormat && view.remind && r?.requests >= 3 && '用量提醒：本次授权已有多次媒体请求，历史回放可能增加用量。可用 /astra stop 暂停。',
+    r ? `本轮 · ${r.status} ${r.stage || ''} ${r.reason || ''} · ${r.audioOnly ? '独立音频' : `${r.frames} 帧 · 音频(秒) ${r.audio.map(x => x.join('–')).join('、') || '无'} · 主动回看 ${r.reviews} 次`}` : '本轮暂无媒体提交记录。',
+    previousReport && `上次媒体轮（仅历史，不是本轮结果） · ${previousReport.status} · ${previousReport.audioOnly ? '独立录音' : `${previousReport.frames} 帧，主动回看 ${previousReport.reviews} 次`}`,
+    r?.fallback && '本轮原生视频未完成，已切回普通工具。普通工具结果不计入原生声画。',
+    r && `媒体阶段请求 ${r.requests}，完整响应 ${r.completed}，${r.audioOnly ? '整份提交' : '原生调用'} ${r.calls}；输入/输出 Token ${usage(r.inputTokens)}/${usage(r.outputTokens)}（含历史回放，不等于媒体净费用）；回放请求 ${r.replayRequests}，回放帧 ${r.replayedFrames}`,
+    r?.ordinary && `普通回退请求 ${r.ordinary.requests} · 输入/输出 Token ${usage(r.ordinary.inputTokens)}/${usage(r.ordinary.outputTokens)} · 整轮观察到 ${r.total.requests} 次，输入/输出 Token ${usage(r.total.inputTokens)}/${usage(r.total.outputTokens)}`,
+    !audioFormat && view.remind && r?.requests >= 3 && '用量提醒：本轮已有多次媒体请求，历史回放可能增加用量。可用 /astra stop 暂停。',
     '/astra check 本地自检 · stop 停止 · revoke 撤销 · auto/manual 模式 · disable/enable 启停'].filter(Boolean).join('\n')
 }
 
-export function preview(ctx, isLoop, config, run = decoder(config.python)) {
+export function preview(ctx, isLoop, config, run = decoder(config.python), attachWatch) {
   const {enabled, mode, remind, python} = config
+  const nativeOnlyVideo = () => config.nativeOnlyVideo === true || config.nativeOnlyVideo?.get?.() === true
   const audioMaxSeconds = limit(config.audioMaxSeconds, 1200)
   const audioMaxInlineBytes = limit(config.audioMaxInlineBytes, 50 * MiB)
+  const limits = audioLimitInfo(audioMaxSeconds, audioMaxInlineBytes)
+  const describeAudioError = (reason, sent) => audioError(reason, {sent, limits})
   const audioRun = async (...args) => {
     const audio = await run(...args)
     if (!audioMaxSeconds || !audioMaxInlineBytes || audio?.duration > audioMaxSeconds ||
@@ -58,7 +75,8 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     }
     return audio
   }
-  const live = new Map(), lifetime = new AbortController()
+  const live = new Map(), listeners = new Map(), lifetime = new AbortController()
+  const ended = new WeakSet()
   const root = a => !!a && ctx.agents.get(a.session.id) === a && !a.session.header.origin &&
     !a.session.header.delegationDepth && !ctx.workingDirectory.host(a.session)
   const eligible = a => root(a) && a.model.current()?.model === model
@@ -66,6 +84,52 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
   function state(agent) {
     if (!live.has(agent)) live.set(agent, {history: new History()})
     return live.get(agent)
+  }
+  function notify(agent) { for (const listener of listeners.get(agent?.session.id) ?? []) listener() }
+  const chainFor = (agent, options = {}) => new Chain({run, ...options, notify:() => notify(agent)})
+  const watch = async function* (sessionId, cancellation) {
+    const signal = AbortSignal.any([lifetime.signal, cancellation])
+    if (signal.aborted) return
+    let agent
+    const valid = candidate => root(candidate) && !ended.has(candidate)
+    const initial = ctx.agents.get(sessionId)
+    if (initial && !valid(initial)) throw Error('Astra status is available only in a local main session')
+    if (!listeners.has(sessionId) && listeners.size >= 64) throw Error('Too many Astra status subscriptions')
+    const subscribers = listeners.get(sessionId) ?? new Set()
+    if (subscribers.size >= 16) throw Error('Too many Astra status subscribers')
+    let update = true, wake, last
+    const dirty = () => { update = true; wake?.() }
+    signal.addEventListener('abort', dirty, {once:true})
+    listeners.set(sessionId, subscribers)
+    subscribers.add(dirty)
+    try {
+      while (!signal.aborted) {
+        if (!update) await new Promise(resolve => { wake = resolve })
+        if (signal.aborted) break
+        wake = undefined
+        update = false
+        const active = ctx.agents.get(sessionId)
+        if ((active && !valid(active)) || (agent && active !== agent)) break
+        agent = active
+        // Do not open, start or even distinguish an unknown ID from a cold
+        // session. Only a live, eligible Agent can publish media state.
+        const json = JSON.stringify(agent ? view(live.get(agent) ?? {}) : {waitingForSession:true})
+        if (last !== json) { last = json; yield JSON.parse(json) }
+      }
+    } finally {
+      signal.removeEventListener('abort', dirty)
+      subscribers.delete(dirty)
+      if (!subscribers.size && listeners.get(sessionId) === subscribers) listeners.delete(sessionId)
+    }
+  }
+  attachWatch?.(watch)
+  function rememberAudio(s, id, notice = '本次独立音频确认已使用，不自动重试。') {
+    if (id) (s.audioTurns ??= new Map()).set(id, notice)
+  }
+  function stopAudio(s, id, notice) {
+    clear(s)
+    s.notice = notice
+    rememberAudio(s, id, notice)
   }
   function cancelRead(e) {
     const status = e.chain.report().status
@@ -81,18 +145,25 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     s.history.retire(e.chain)
     if (e.chain.report().requests || e.grant) s.report = e.chain.report()
   }
+  function forgetVideoHistory(agent) {
+    const s = live.get(agent)
+    if (s) s.videoHistory = s.audioHistory = s.followupId = undefined
+  }
   function clear(s, resetRoute = false) {
     s.epoch = (s.epoch || 0) + 1
     s.selecting?.abort()
     s.selecting = undefined
     retire(s)
     s.file = s.binding = s.once = s.audioNonce = s.notice = undefined
+    s.videoHistory = s.audioHistory = s.followupId = s.hint = undefined
+    s.fallbackPhase = undefined
     s.paused = false
-    if (resetRoute) s.route = s.nonce = s.confirmed = undefined
+    if (resetRoute) s.route = s.nonce = s.confirmed = s.capabilities = undefined
   }
   function changed(s) {
     clear(s)
     s.notice = '文件已移动、被替换或无法访问，授权已撤销。请核对文件并重新授权。'
+    s.hint = 'file-changed'
   }
   // Stat the original binding, not a new path. A concurrent stop, revoke,
   // or replacement must win over an older asynchronous watch command.
@@ -124,12 +195,13 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     if (!eligible(agent) || lifetime.signal.aborted) return
     const s = state(agent)
     if (!current(agent)) {
-      s.entry = {history: s.history, chain: new Chain({run}), cancel: new AbortController()}
+      s.entry = {history: s.history, chain: chainFor(agent), cancel: new AbortController()}
     }
     return s.entry
   }
   function ready(s) { return !!(s.confirmed && s.binding && !s.binding.audioFormat && !s.paused && (mode === 'auto' || s.once)) }
   function pause(s, notice) {
+    s.videoHistory = s.followupId = undefined
     if (s.binding?.audioFormat || s.selecting || s.entry?.automatic) {
       clear(s)
       s.notice = notice
@@ -153,8 +225,38 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     if (s?.entry !== entry) return
     clear(s, true)
     s.notice = '实际线路或协议已变，旧授权已清除。请重新确认。'
+    s.hint = 'route-unsupported'
+    notify(agent)
   }
-  function observe(agent, entry, route, body, latest) {
+  function record(s, media, result) {
+    if (!s?.route || result === 'unknown') return
+    s.capabilities ??= {}
+    s.capabilities[media] = result
+  }
+  function recordVideo(s, report) {
+    if (report?.reason === 'video-rejected') record(s, 'video', 'rejected')
+    else if (report?.completed) record(s, 'video', 'accepted')
+  }
+  function chat(agent, route) {
+    const s = live.get(agent)
+    if (s?.route && selected(route, s.route)) { record(s, 'chat', 'accepted'); notify(agent) }
+  }
+  function identifyRoute(s, route, agent) {
+    if (!s.route) {
+      s.route = Object.freeze(route)
+      s.nonce = randomBytes(6).toString('hex')
+      notify(agent)
+    }
+  }
+  function audioRoute(agent, entry, route) {
+    const s = live.get(agent)
+    if (s?.entry === entry) identifyRoute(s, route, agent)
+  }
+  function ordinaryReport(agent, id, route) {
+    const s = live.get(agent), phase = s?.fallbackPhase
+    return phase?.id === id && phase && s.route && selected(route, s.route) ? phase : undefined
+  }
+  function observe(agent, entry, route, body, latest, human) {
     const s = live.get(agent)
     if (s.route && !selected(route, s.route)) mismatch(agent, entry)
     if (!Array.isArray(body.input) || body.stream !== true || body.store === true || body.previous_response_id ||
@@ -162,55 +264,148 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
       if (s.entry === entry) mismatch(agent, entry)
       return
     }
-    if (!s.route) {
-      s.route = Object.freeze(route)
-      s.nonce = randomBytes(6).toString('hex')
+    identifyRoute(s, route, agent)
+    const historical = s.entry === entry && !entry.grant && !entry.automatic &&
+      s.followupId && human?.source?.kind === 'user' && human.id === s.followupId
+      ? s.videoHistory ? videoHistoryInstructions(s.videoHistory) : s.audioHistory ? audioHistoryInstructions : undefined : undefined
+    if (s.entry === entry && !entry.grant && entry.guidance && latest?.role === 'user' && latest.source?.kind === 'user' && latest.id === entry.guidance.id) {
+      s.notice = entry.guidance.notice
+      return {historical, blockedVideo:s.hint === 'multiple-video', text: `Astra 原生音视频插件已加载。${s.notice} 不能从普通工具列表断言接口不存在或线路不支持。请按实际记录回答，别自行选文件或用普通工具替代原生测试。`}
     }
     // Implicit video access belongs to this user turn only. Never promote it
     // to the persistent route confirmation used by /grant or original audio.
     if (s.entry === entry && entry.automatic && !entry.grant) {
-      if (latest?.role !== 'user' || latest.id !== entry.automatic.id ||
+      const expected = entry.automatic.route
+      if (latest?.role !== 'user' || latest.source?.kind !== 'user' || latest.id !== entry.automatic.id ||
+          route.provider !== expected.provider || route.model !== expected.model ||
+          (expected.baseURL !== undefined && route.baseURL !== expected.baseURL) ||
           !selected(agent.model.current(), route) || !ctx.tools.getAll(agent).some(t => t.name === step)) {
         clear(s)
         s.notice = '未发起原生读取：用户消息、当前模型或回执工具不匹配。'
-        return
+        s.hint = 'not-authorized'
+        notify(agent)
+        return {text: `${s.notice} 请提示核对标准模式、Astra 模型和本轮文件引用，不要改用普通工具替代原生测试。`}
       }
       entry.grant = entry.automatic.binding
       s.file = entry.automatic.name
       s.notice = '本轮自动尝试原生视频；仅向当前 Astra 线路按需提供声画。'
+      notify(agent)
     }
+    if (historical) return {historical}
   }
-  function endAutomatic(s, notice) {
+  function endAutomatic(s, notice, fallback = false) {
+    const entry = s.entry
+    // Keep only the latest structured result, not the Chain, binding or any
+    // identifier from that turn. Explicit invalidation uses clear() alone.
+    const facts = s.route && entry?.automatic && entry.grant && entry.chain.report().status !== 'stopped'
+      ? entry.chain.diagnostics.videoHistory(fallback) : undefined
+    recordVideo(s, entry?.chain.report())
     clear(s)
+    s.videoHistory = facts
     s.notice = notice
   }
   function fallback(agent, entry, reason) {
     const s = live.get(agent)
     if (!entry.automatic || s?.entry !== entry || !entry.grant) throw Error('Video turn no longer active')
-    entry.chain.diagnostics.fail(null, reason)
-    endAutomatic(s, reason === 'decode' ? '原生视频解码失败，已切回普通工具。' : '线路拒绝原生视频请求，已切回普通工具。')
+    entry.chain.diagnostics.fail(null, reason, reason === 'decode' ? 'decode' : 'request')
+    if (entry.chain.nativeOnly) {
+      const stage = reason === 'decode' ? '本地解码失败' : reason === 'capacity' ? '请求超过线路容量' : '线路拒绝本次请求'
+      endAutomatic(s, `只测原生：${stage}，已停止，未切回普通工具。`)
+      notify(agent)
+      return
+    }
+    endAutomatic(s, reason === 'decode' ? '原生视频解码失败，已切回普通工具。' : '线路拒绝原生视频请求，已切回普通工具。', true)
     s.report.fallback = true
+    const report = s.report, diagnostic = new Diagnostics()
+    const phase = s.fallbackPhase = {id:entry.automatic.id, diagnostic, tools:new Set(), executing:0}
+    diagnostic.notify = () => {
+      const {requests, completed, activeStage, timings, inputTokens, outputTokens, status} = diagnostic.report()
+      report.ordinary = {requests, completed, activeStage, timings, inputTokens, outputTokens, status}
+      report.total = wholeTurn(report, report.ordinary)
+      notify(agent)
+    }
+    diagnostic.changed()
+    notify(agent)
     return ensure(agent).chain
   }
   function failed(agent, entry, reason) {
     const s = live.get(agent)
     if (s?.entry !== entry) return
     if (!entry.chain.interrupted && (!entry.audio || entry.chain.report().status !== 'completed')) entry.chain.fail(reason)
-    if (entry.audio) return finishAudio(agent, entry, audioError(reason) || '整份音频请求未完成；音频已解绑。请核对状态后重新授权。')
+    if (entry.audio) return finishAudio(agent, entry, describeAudioError(reason, entry.chain.report().requests > 0) || '整份音频请求未完成；音频已解绑。请核对状态后重新授权。')
+    if (entry.automatic) {
+      endAutomatic(s, '本次读取失败，已停止；文件已解绑。请查看 /astra status 核对原因。')
+      return notify(agent)
+    }
+    recordVideo(s, entry.chain.report())
     pause(s, '本次读取失败，已暂停。请核对状态后再放行。')
+    notify(agent)
   }
   function finishAudio(agent, entry, notice) {
     const s = live.get(agent)
     if (s?.entry !== entry) return
-    const status = entry.chain.report().status
+    const {status, reason} = entry.chain.report()
+    if (status === 'completed') record(s, 'audio', 'accepted')
+    else if (reason === 'audio-rejected') record(s, 'audio', 'rejected')
     clear(s)
+    if (status === 'completed') s.audioHistory = true
     s.notice = notice || (status === 'completed' ? '整份音频请求已结束；音频已解绑。' : '整份音频请求未完成；音频已解绑。')
+    notify(agent)
+  }
+  // Ask only on the exact outgoing Responses request. This grants neither
+  // future turns nor a persistent destination. No timer or default approval.
+  async function confirmOriginal(agent, entry, route, signal) {
+    const {direct} = entry.audio
+    const s = live.get(agent)
+    const verifyRoute = () => {
+      if (!selected(agent.model.current(),route)) throw Object.assign(Error(), {code:'audio-route'})
+    }
+    const check = async () => {
+      signal.throwIfAborted()
+      verifyRoute()
+      if (current(agent) !== entry || s.binding !== entry.grant || s.audioMessage !== entry.audio.messageId ||
+          !await entry.grant.valid()) throw Object.assign(Error(), {code:'audio-invalid'})
+      signal.throwIfAborted()
+      verifyRoute()
+    }
+    await check()
+    if (!audioMaxSeconds || !audioMaxInlineBytes) throw Object.assign(Error(), {code:'audio-limit'})
+    const sealed = await snapshotAudio(ctx, agent.session, direct.request, signal)
+    if (!sealed || sealed.refs.values().next().value.file !== entry.grant.refs.values().next().value.file) throw Object.assign(Error(),{code:'audio-invalid'})
+    if (sealed.audioInfo.inlineBytes > audioMaxInlineBytes) throw Object.assign(Error(),{code:'audio-limit'})
+    await check()
+    const id = 'astra-audio-' + randomBytes(8).toString('hex')
+    const approve = '仅本次发送', reject = '取消'
+    const {source, bytes, inlineBytes} = sealed.audioInfo
+    const detail = `${direct.request.name} · ${source === 'attachment' ? '附件副本' : '本地路径引用'}\n原件：${audioSize(bytes)}；内联数据：${audioSize(inlineBytes)}\n${route.provider} · ${route.model}\n${route.baseURL}/responses\n将发送整份原件（含元数据），可能计费。普通追问不会重发。\n${limits}`
+    let result
+    entry.chain.diagnostics.phase('approval')
+    try {
+      const questions = agent.ctx?.get?.('userQuestions') || ctx.get('userQuestions')
+      result = await questions.ask({agent, signal, questions:[{id,header:'Astra 音频',question:'将这份录音发送给当前服务商？',detail,
+        options:[{label:approve},{label:reject}],intent:{kind:'approval',approve,reject}}]})
+    } catch { signal.throwIfAborted(); throw Object.assign(Error(),{code:'audio-ui'}) }
+    finally { entry.chain.diagnostics.endPhase('approval') }
+    const answer = result?.answers?.[0]
+    if (result?.answers?.length !== 1 || answer?.id !== id || answer.custom || answer.selected?.length !== 1 || answer.selected[0] !== approve) {
+      throw Object.assign(Error(),{code:'audio-declined'})
+    }
+    await check()
+    if (!await sealed.valid()) throw Object.assign(Error(), {code:'audio-invalid'})
+    signal.throwIfAborted()
+    verifyRoute()
+    s.notice = '已确认整份发送，仅用于本次请求。'
+    notify(agent)
+    return sealed
   }
   function view(s, notice = s.notice || '') {
-    return {enabled, mode, remind, route: s.route ?? null, nonce: s.nonce ?? null, confirmed: !!s.confirmed,
+    return {enabled, mode, remind, nativeOnlyVideo: nativeOnlyVideo(), route: s.route ?? null, nonce: s.nonce ?? null, confirmed: !!s.confirmed,
       file: s.file ?? null, audioFormat: s.binding?.audioFormat ?? null, audioNonce: s.audioNonce ?? null,
       audioInfo: s.binding?.audioInfo ?? null,
-      audioMaxSeconds, audioMaxInlineBytes, armed: ready(s), notice, report: s.entry?.grant ? s.entry.chain.report() : s.report ?? null}
+      audioMaxSeconds, audioMaxInlineBytes, armed: ready(s), notice, hint:s.hint ?? null,
+      capabilities:{chat:'unknown', video:'unknown', audio:'unknown', ...s.capabilities},
+      report: s.entry?.grant || s.entry?.automatic ? s.entry.chain.report() : s.report ?? null, previousReport:s.previousReport ?? null,
+      lastCheck:s.lastCheck ?? null}
   }
   async function handle({agent, rawInput, attachments, signal}) {
     if (!root(agent) || lifetime.signal.aborted) return error('仅本机主智能体会话可使用 Astra 音视频。')
@@ -251,9 +446,10 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
         !s.route ? '识别线路后再核对工具模式' : direct ? '直接工具可用' : '未发现直接工具，请检查标准模式'
       const source = result.source || (python != null && (typeof python !== 'string' || python.trim()) ? '插件设置 python' :
         process.env.ASTRA_PYTHON?.trim() ? '环境变量 ASTRA_PYTHON' : '用户默认目录 .astra-media')
-      const snapshot = view(s, [`本地自检 · 解释器来源：${source}`, result.message,
-        `Windows x64 · DSH 0.3.0-rc.4 · ${modeCheck} · ${s.route ? '观察到 Responses 流式请求' : '协议待识别'}`,
-        s.notice].filter(Boolean).join('\n'))
+      const detail = [`本地自检 · 解释器来源：${source}`, result.message,
+        `Windows x64 · DSH 0.3.0-rc.4 · ${modeCheck} · ${s.route ? '观察到 Responses 流式请求' : '协议待识别'}`].filter(Boolean).join('\n')
+      s.lastCheck = {ok:result.ok, detail}
+      const snapshot = view(s, [detail, s.notice].filter(Boolean).join('\n'))
       return reply({...snapshot, localCheck: result.ok})
     } else {
       if (!enabled || !eligible(agent)) return error('请先启用音视频并选择 GPT-6.3 Astra。')
@@ -270,20 +466,21 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
         const request = submitted(action.slice(5).trim(), attachments)
         if (!request) return error('当前没有已授权文件。只允许一份 MP4、WAV 或 MP3。请附一个文件，或输入 /astra grant @"路径.wav"。')
         let grant
-        if (/\.(wav|mp3)$/i.test(request.name)) {
-          if (!audioMaxSeconds || !audioMaxInlineBytes) return error('独立音频限制配置无效，请检查最大时长和内联大小设置。')
+        if (publicAudioFormat(request.name)) {
+          if (!audioMaxSeconds || !audioMaxInlineBytes) return error(limits)
           const selection = s.selecting = new AbortController()
           const selectedRoute = s.route
           const selectionSignal = AbortSignal.any([signal, lifetime.signal, selection.signal])
           try {
             grant = await snapshotAudio(ctx, agent.session, request, selectionSignal)
+            if (grant?.audioInfo.inlineBytes > audioMaxInlineBytes) throw Object.assign(Error(), {code:'audio-limit'})
             selectionSignal.throwIfAborted()
             current(agent)
             if (live.get(agent) !== s || s.selecting !== selection || s.route !== selectedRoute || !s.confirmed || s.busy) {
               return error('会话或授权已变，请刷新后重新选择音频。')
             }
           } catch (reason) {
-            return error(audioError(reason) || '无法预选独立音频，或本次选择已取消。请重新选择。')
+            return error(describeAudioError(reason) || '无法预选独立音频，或本次选择已取消。请重新选择。')
           } finally {
             if (s.selecting === selection) s.selecting = undefined
           }
@@ -298,7 +495,7 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
         s.report = undefined
         if (grant.audioFormat) {
           s.audioNonce = randomBytes(16).toString('hex')
-          s.notice = `已预选，尚未发送。确认后整份原文件（含元数据）将发往 ${s.route.provider} · ${s.route.model} · ${s.route.baseURL}/responses，可能产生费用。当前上限：${audioMaxSeconds} 秒、${audioMaxInlineBytes} 字节内联数据。`
+          s.notice = `已预选，尚未发送。确认后整份原文件（含元数据）将发往 ${s.route.provider} · ${s.route.model} · ${s.route.baseURL}/responses，可能产生费用。${limits}`
         } else s.notice = mode === 'manual' ? '已授权。先放行下一轮，再发问题。' : '已授权。请另发问题。'
       } else if (action === 'watch') {
         if (s.binding?.audioFormat) return error('独立音频不使用观看模式；请按一次性确认提示另发问题。')
@@ -313,14 +510,22 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     async handler(invocation) {
       try { return await handle(invocation) }
       catch { return error('操作未完成，请检查会话、文件及本地配置。') }
+      finally { notify(invocation.agent) }
     }})
   ctx.effect(() => () => {
     lifetime.abort()
     for (const s of live.values()) clear(s, true)
     live.clear()
   }, 'Release Astra session permissions')
+  ctx.on('agent/created', ({agent}) => notify(agent), global)
+  ctx.on('agent/disposed', ({agent}) => {
+    ended.add(agent)
+    if (live.has(agent)) clear(live.get(agent), true)
+    live.delete(agent)
+    notify(agent)
+  }, global)
   if (!enabled) return
-  ctx.on('session/event', (session, event) => {
+  function onUserEvent(session, event) {
     const agent = ctx.agents.get(session.id)
     if (agent?.session !== session) return
     if (event.type === 'model/selection') {
@@ -332,11 +537,86 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
     const {source, content} = event.data
     const human = source?.kind === 'user' && event.surfaceOp === 'append' && !event.sourceEventSeqs?.length
     let s = live.get(agent)
+    if (human && s?.audioTurns?.has(event.data.id)) {
+      // A duplicated/reused ID cannot re-arm (or leave active) its old attempt.
+      if (s.entry?.audio?.messageId === event.data.id) clear(s)
+      return
+    }
+    if (s?.entry?.audio?.direct) clear(s)
     if (s?.entry?.automatic) {
       clear(s)
       s.notice = '有新的消息，本轮自动视频访问已取消。'
     }
+    if (human && s) {
+      if (s.entry && !s.entry.audio && (s.binding || s.entry.grant)) retire(s)
+      if (s.report) { s.previousReport = s.report; s.report = undefined }
+      s.notice = s.hint = undefined
+      s.fallbackPhase = undefined
+    }
+    const text = content.filter(p => p.type === 'text').map(p => p.text).join('\n')
+    if (s?.videoHistory || s?.audioHistory) {
+      current(agent)
+      s.followupId = undefined
+      if (human && (content.some(p => p.type !== 'text') || mediaReference(text) ||
+          revoked(text) || videoRefusal(text))) s.videoHistory = s.audioHistory = undefined
+      // This is only the active ordinary turn's routing gate; it is never in
+      // the historical snapshot or serialized, and is reset on idle.
+      else if (human && (s.videoHistory || s.audioHistory) && text.trim()) s.followupId = event.data.id
+    }
+    const recording = human && event.data.id && eligible(agent) && recordingRequest(content)
+    if (recording?.unsupported || recording?.mixed || recording?.refused) {
+      const notice = recording.refused ? '消息明确限制传输，不发送原件。' : recording.unsupported
+        ? `当前版本未开放 ${recording.unsupported.map(f => f.toUpperCase()).join('、')} 录音格式，不发送原件。独立录音仅支持 WAV、MP3；请自行转换后重新提交。`
+        : '独立录音只接受本轮的一份 WAV 或 MP3，不与其他文件或媒体混合发送。请单独附一份并重新提问。'
+      stopAudio(state(agent), event.data.id, notice)
+      return
+    }
+    if (human && (s?.binding?.audioFormat || s?.selecting) && audioRefusal(text)) {
+      if (audioConfirmation.test(text)) stopAudio(s, event.data.id, '消息明确限制传输，不发送原件；旧音频确认已撤销。')
+      else {
+        clear(s)
+        s.notice = '已按消息要求撤销录音授权。已发送的数据无法收回。'
+      }
+      return
+    }
+    if (human && s?.binding && !s.binding.audioFormat && videoRefusal(text)) {
+      clear(s)
+      s.notice = '已按消息要求撤销文件授权。已发送的数据无法收回。'
+      return
+    }
+    if (human && event.data.id && eligible(agent) && multipleVideos(content)) {
+      s = state(agent)
+      clear(s)
+      s.hint = 'multiple-video'
+      s.notice = '本轮未授权任何视频：一次仅支持一个 MP4，不能同时对比。请选一份重新附上或 @ 引用，不要任选文件。'
+      ensure(agent).guidance = {id:event.data.id, notice:s.notice}
+      return
+    }
     if (human && mode === 'auto' && eligible(agent) && event.data.id && !s?.selecting && !s?.binding?.audioFormat) {
+      const direct = recording?.request && recording
+      if (direct) {
+        s = state(agent)
+        clear(s)
+        rememberAudio(s, event.data.id)
+        try {
+          const grant = snapshot(ctx, session, direct.request)
+          if (!grant?.audioFormat) throw Error('Unbound recording')
+          const original = content.map(p => p.type === 'text' ? p.text : ctx.llm.fileRequestText(p.attachment)).join('')
+          const {provider,model,baseURL} = agent.model.current()
+          const route = Object.freeze({provider, model, baseURL:baseURL ?? (s.route && selected({provider,model}, s.route) ? s.route.baseURL : undefined)})
+          s.history.boundary(session.deriveMessages())
+          s.entry = {history:s.history, chain:chainFor(agent, {run:audioRun,audioFormat:grant.audioFormat}),grant,cancel:new AbortController(),
+            audio:{route,direct,original,question:direct.question,messageId:event.data.id,claimed:false}}
+          s.audioMessage = event.data.id
+          s.file = direct.request.name
+          s.binding = grant
+          s.report = undefined
+          s.notice = '等待本次整份录音发送确认，尚未发送。'
+        } catch {
+          stopAudio(s, event.data.id, '无法绑定录音，尚未发送。请在同一条消息附一份 WAV 或 MP3 并提问。')
+        }
+        return
+      }
       const request = autoVideo(content)
       if (request) {
         s = state(agent)
@@ -344,22 +624,42 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
         try {
           const binding = snapshot(ctx, session, request)
           if (!binding || binding.audioFormat) throw Error('Video not bound')
+          const original = content.map(p => p.type === 'text' ? p.text : ctx.llm.fileRequestText(p.attachment)).join('')
+          const {provider, model, baseURL} = agent.model.current()
+          const route = Object.freeze({provider, model, baseURL:baseURL ?? (s.route && selected({provider,model}, s.route) ? s.route.baseURL : undefined)})
           // Keep the reference on the human path mention, not the last
           // user-role item (often a Desktop clock or skill reminder).
           const path = request.paths[0]?.path
           if (path) binding.refs = new Map([...binding.refs].map(([id, ref]) => [id, {...ref, marker:path}]))
           s.history.boundary(session.deriveMessages())
           const entry = ensure(agent)
-          entry.automatic = {id:event.data.id, name:request.name, binding}
+          entry.automatic = {id:event.data.id, name:request.name, binding, original, route}
+          entry.chain.nativeOnly = nativeOnly(content) || nativeOnlyVideo()
           s.report = undefined
-        } catch { s.notice = '未能绑定本次视频，保留普通工具。' }
+        } catch {
+          s.notice = '未能绑定本次 MP4，请检查路径、附件和文件状态后重新附上或 @引用。'
+          s.hint = 'file-unavailable'
+          ensure(agent).guidance = {id:event.data.id, notice:s.notice}
+        }
         return
       }
+    }
+    const questionType = human && event.data.id && eligible(agent) && !s?.binding && !s?.selecting && (recording?.request ? 'audio' : mediaQuestion(content))
+    if (questionType) {
+      const notice = questionType === 'audio' ? (mode === 'manual'
+        ? '当前为手动模式，本轮没有独立录音授权。请用 /astra 手动预选 WAV 或 MP3，按提示确认整份发送（含元数据，可能计费）。'
+        : '本轮没有独立录音授权。请在同一条消息附一个 WAV 或 MP3 并提问，例如“请听录音并转写”，也可用 /astra 手动预选。按提示确认整份发送（含元数据，可能计费）。') : mode === 'auto'
+        ? '本轮未获得可用的 MP4 授权。请在同一条消息重新附一个 MP4 或 @引用单个文件并直接提问。目录描述和上轮引用不能授权。'
+        : '当前为手动模式，本轮未获得 MP4 授权。请发 /astra 查看手动授权步骤，或发 /astra auto 后重新附视频提问。'
+      s = state(agent)
+      s.notice = notice
+      s.hint = mode === 'manual' ? 'not-authorized' : 'no-file'
+      ensure(agent).guidance = {id:event.data.id, notice}
+      return
     }
     if (!s) return
     if (human && event.data.id !== s.audioMessage) s.audioMessage = undefined
     if (!(s.binding || s.selecting)) return
-    const text = content.filter(p => p.type === 'text').map(p => p.text).join('\n')
     if ((s.binding?.audioFormat || s.selecting) && !human && !s.entry?.audio) return
     if (revoked(text) || ((s.binding?.audioFormat || s.selecting) && /^(?:(?:暂停|停止)(?:发送|上传|读取|播放)?(?:音频|录音)?|\/astra stop)$/u.test(text.trim()))) {
       clear(s)
@@ -367,8 +667,8 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
       return
     }
     // Never infer a switch of file from a mention, a drag or delegated work.
-    const unrelated = content.some(p => p.type === 'file' && /\.(mp4|wav|mp3)$/i.test(p.attachment?.name)) ||
-      mentions(text).length || /只(?:需|要)?(?:整理|重命名|移动|改名)|仅(?:整理|重命名|移动|改名)/u.test(text)
+    const unrelated = content.some(p => p.type === 'file') || mediaReference(text) ||
+      /只(?:需|要)?(?:整理|重命名|移动|改名)|仅(?:整理|重命名|移动|改名)/u.test(text)
     if (s.binding?.audioFormat || s.selecting) {
       if (s.entry?.audio || unrelated || /改名|重命名|\brename\b/iu.test(text)) {
         clear(s)
@@ -384,38 +684,45 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
       const grant = s.binding
       s.audioNonce = undefined
       s.audioMessage = event.data.id
+      rememberAudio(s, event.data.id)
       retire(s)
-      s.entry = {history:s.history, chain:new Chain({run:audioRun, audioFormat:grant.audioFormat}), cancel:new AbortController(),
+      s.entry = {history:s.history, chain:chainFor(agent, {run:audioRun, audioFormat:grant.audioFormat}), cancel:new AbortController(),
         grant, audio:{route:s.route, confirmation:text, question, messageId:s.audioMessage, claimed:false}}
       s.notice = '已确认整份发送，仅用于本次请求。'
       return
     }
-    if (!human || unrelated) {
+    if (!human || unrelated || videoFileTask(text)) {
       return pause(s, '新文件或非媒体任务，已暂停。请明确授权目标文件或恢复读取。')
     }
     if (ready(s)) {
       const e = ensure(agent)
       if (e) e.grant = s.binding
     }
+  }
+  ctx.on('session/event', (session, event) => {
+    try { onUserEvent(session, event) }
+    finally {
+      if (event.type === 'user/message' || event.type === 'model/selection') notify(ctx.agents.get(session.id))
+    }
   }, global)
-  ctx.on('agent/disposed', ({agent}) => {
-    if (live.has(agent)) clear(live.get(agent), true)
-    live.delete(agent)
-  }, global)
-  ctx.on('agent/status', ({agent, status}) => {
+  function agentStatus({agent, status}) {
     const s = live.get(agent)
     if (!s) return
     s.busy = status !== 'idle'
     if (!s.busy) {
+      s.fallbackPhase = undefined
+      s.followupId = undefined
       s.audioMessage = undefined
       if (s.entry?.audio) return finishAudio(agent, s.entry)
       if (s.entry?.automatic) {
-        const {requests, frames, audio} = s.entry.chain.report()
+        const {requests, calls, frames, audio, metadataCount} = s.entry.chain.report()
         return endAutomatic(s, !requests ? '本轮未发起原生视频请求，文件已解绑。' :
-          !frames && !audio.length ? '已提供原生视频工具，但没有声画回传。' : '本轮已回传原生视频片段，文件已解绑。')
+          !frames && !audio.length ? `${metadataCount ? '仅提交了视频元数据' : calls ? '原生调用未返回有效片段' : '模型未调用原生视频工具'}，没有声画回传。` :
+          `本轮已回传原生视频片段（${frames && audio.length ? '画面和声音' : frames ? '仅画面' : '仅声音'}），文件已解绑。`)
       }
       s.entry?.chain.cache.clear()
       if (s.entry?.grant) {
+        recordVideo(s, s.entry.chain.report())
         if (s.entry.chain.interrupted) pause(s, '本次读取未完成，请查看状态后手动放行。')
         else if (mode === 'manual') pause(s, '本轮放行已结束。')
         else {
@@ -425,18 +732,26 @@ export function preview(ctx, isLoop, config, run = decoder(config.python)) {
         }
       }
     }
-  }, global)
+  }
+  ctx.on('agent/status', event => { try { agentStatus(event) } finally { notify(event.agent) } }, global)
   // The loop freezes its executor registry before the first user event. Keep
   // the proxy resolvable; the guard still denies execution without a grant.
   registerTools(ctx, a => eligible(a) && (mode === 'auto' || !!live.get(a)?.route) && !live.get(a)?.binding?.audioFormat, a => {
     const entry = current(a)
     return !!entry?.grant && !entry.audio
+  }, (agent, request) => {
+    if (request.name === step) return current(agent)?.chain.diagnostics
+    const phase = live.get(agent)?.fallbackPhase
+    if (!phase || !phase.tools.delete(request.callId)) return
+    if (!phase.executing++) phase.diagnostic.phase('execute')
+    return () => { if (!--phase.executing) phase.diagnostic.endPhase('execute') }
   })
   const detach = transport(ctx, isLoop, ensure, current, agent => {
     const s = live.get(agent)
     if (s) changed(s)
-  }, undefined, {accept: options => options.model === model, endpoint, observe, mismatch, failed, fallback, finishAudio, audioError,
+    notify(agent)
+  }, undefined, {accept: options => options.model === model, endpoint, observe, mismatch, failed, fallback, finishAudio, confirmOriginal, audioError:describeAudioError, forgetVideoHistory, chat, audioRoute, ordinaryReport,
     audio: agent => { const entry = live.get(agent)?.entry; if (entry?.audio) return entry },
-    consumed: (agent, messageId) => !!messageId && messageId === live.get(agent)?.audioMessage})
+    consumed: (agent, messageId) => messageId && live.get(agent)?.audioTurns?.get(messageId)})
   ctx.effect(() => detach, 'Release Astra scoped transport')
 }

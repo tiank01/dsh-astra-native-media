@@ -12,6 +12,9 @@ const audioInlineLimit = 50 * MiB
 const audioDurationLimit = 20 * 60
 const audioTimeout = 30_000
 const videoTimeout = 120_000
+// Decoder and Responses wire capability only. The host owns the public list.
+const audioPrefixes = Object.freeze({wav:'data:audio/wav;base64,', mp3:'data:audio/mpeg;base64,', m4a:'data:audio/mp4;base64,'})
+export const audioPrefix = format => typeof format === 'string' && Object.hasOwn(audioPrefixes, format) ? audioPrefixes[format] : undefined
 // These helpers do not authorize files. The host calls them only on human input.
 export const revoked = text => /(?:不许|不得|不要|禁止|别|不允许|请勿|勿|不准|无需|不能|不再)(?:再|去|对外|向外|给模型|擅自|直接|自动|继续|(?:将此|把)(?:视频|音频|录音))*\s*(?:发[送给]|上传|读取|听|收听|复听|播放|(?:看|处理|分析|读)(?:视频|音频|录音))|\b(?:do not|don['’]t|never)\s+(?:send|upload|read|watch|listen|play|replay|process)\b/iu.test(text)
 export function mentions(text) {
@@ -96,11 +99,10 @@ function audioFailure(code, message = 'Cannot verify standalone audio') {
 }
 
 function audioFormat(format) {
-  if (format !== 'wav' && format !== 'mp3') throw audioFailure('audio-invalid', 'Expected WAV or MP3')
+  if (!audioPrefix(format)) throw audioFailure('audio-invalid', 'Unknown original audio format')
   return format
 }
 
-const audioPrefix = format => format === 'wav' ? 'data:audio/wav;base64,' : 'data:audio/mpeg;base64,'
 const inlineLength = (bytes, format) => audioPrefix(format).length + 4 * Math.ceil(bytes / 3)
 const validDigest = digest => typeof digest === 'string' && /^[0-9a-f]{64}$/i.test(digest)
 

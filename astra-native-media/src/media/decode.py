@@ -50,10 +50,11 @@ MAX_FRAMES = 16_384
 RATE = 24_000
 SMALLER = 'Read too large. Request shorter intervals, fewer frames or smaller images, then continue.'
 CHANGED = 'The attached recording changed. Attach the intended recording again.'
-BAD_AUDIO = 'Expected a standalone PCM WAV or MPEG Layer III MP3 matching the requested format.'
+BAD_AUDIO = 'Expected a standalone PCM WAV, MPEG Layer III MP3 or AAC-LC M4A matching the requested format.'
 MAX_AUDIO_SECONDS = 20 * 60
 MAX_INLINE = 50 * MIB
 MAX_DECODED = 64 * MIB
+AUDIO_PREFIX = {'wav': 'data:audio/wav;base64,', 'mp3': 'data:audio/mpeg;base64,', 'm4a': 'data:audio/mp4;base64,'}
 MAX_WINDOWS_MP4 = 256 * MIB
 MAX_WINDOWS_PIXELS = 16 * MIB
 MOV_OPTIONS = {'enable_drefs': '0', 'use_absolute_path': '0', 'protocol_whitelist': 'none'}
@@ -156,7 +157,8 @@ def pack_wav(pcm):
 
 
 def encode_picture(image, box, size):
-    image = image.crop(box)
+    if box != (0, 0, *image.size):
+        image = image.crop(box)
     if image.size != size:
         image = image.resize(size, Image.Resampling.LANCZOS)
     buf = io.BytesIO()
@@ -326,9 +328,66 @@ def mp3_structure(data, gapless=False):
     return rate, channels, total
 
 
+def m4a_original_duration(original):
+    guard = load_worker_module('mp4_guard')
+    info = guard.inspect_m4a(original)
+    rate, channels, count = (info[key] for key in ('rate', 'channels', 'packets'))
+    block = guard.AAC_FRAME
+    # Count all decoded samples at the source layout, not PCM16/mono output
+    # or edit-trimmed program material. AAC decodes to 32-bit samples in PyAV;
+    # apply the same conservative budget to the Windows PCM16 negotiation.
+    if (count * block * channels * 4 > MAX_DECODED or
+            max(info['duration'], info['movie_duration']) > MAX_AUDIO_SECONDS):
+        raise AudioFailure('audio-limit', 'The original audio exceeds the duration or decoded-size limit.')
+
+    decoded = 0
+    if WINDOWS:
+        with load_worker_module('winmf').Reader(original, 'm4a') as source:
+            require_audio(abs(source.duration - info['movie_duration']) <= 2e-7)  # MF 100 ns ticks
+            with closing(source.original_aac(rate, channels)) as frames:
+                for timestamp, pcm in frames:
+                    require_audio(decoded < count and len(pcm) == block * channels * 2 and
+                                  abs(timestamp - decoded * block / rate) <= 2e-7)
+                    decoded += 1
+    else:
+        # Decode the raw media timeline so an edit cannot hide corrupt priming
+        # or padding. The preflight has independently verified the program span.
+        options = {**MOV_OPTIONS, 'ignore_editlist': '1', 'format_whitelist': 'mov'}
+        with av.open(io.BytesIO(original), format='mov', options=options) as source:
+            require_audio(len(source.streams) == len(source.streams.audio) == 1)
+            stream = source.streams.audio[0]
+            codec = stream.codec_context
+            require_audio(codec.name == 'aac' and codec.profile == 'LC' and
+                          codec.channels == channels and codec.sample_rate == rate and
+                          stream.duration == info['media_samples'] and stream.time_base == Fraction(1, rate))
+            codec.options = {'err_detect': 'crccheck+bitstream+buffer+explode'}
+            pos, end = info['data_range']
+            for packet in source.demux(stream):
+                require_audio(not packet.is_corrupt)
+                if not packet.size:
+                    require_audio(packet.pts is None and not packet.decode())  # decoder drain
+                    continue
+                tick = decoded * block
+                require_audio(decoded < count and packet.pos == pos and pos + packet.size <= end and
+                              packet.pts == packet.dts == tick and
+                              packet.duration == min(block, info['media_samples'] - tick))
+                pos += packet.size
+                frames = packet.decode()
+                require_audio(len(frames) == 1)
+                frame = frames[0]
+                require_audio(not frame.is_corrupt and frame.pts == tick and frame.samples == block and
+                              frame.sample_rate == rate and len(frame.layout.channels) == channels and
+                              0 < frame.format.bytes <= 4)
+                decoded += 1
+            require_audio(pos == end and codec.profile == 'LC')
+    require_audio(decoded == count)
+    return float(info['duration'])
+
+
 def audio_original(request, kind):
-    require_audio(kind in ('wav', 'mp3') and (windows_runtime_error is None if WINDOWS else av is not None))
-    prefix = 'data:audio/wav;base64,' if kind == 'wav' else 'data:audio/mpeg;base64,'
+    require_audio(isinstance(kind, str) and kind in AUDIO_PREFIX and
+                  (windows_runtime_error is None if WINDOWS else av is not None))
+    prefix = AUDIO_PREFIX[kind]
     expected = request.get('sha256')
     require_audio(isinstance(expected, str) and len(expected) == 64)
     with local_file(request['path'], kind) as handle:
@@ -341,7 +400,9 @@ def audio_original(request, kind):
         # bytes. A rename or write cannot substitute data between checking and encoding.
         original = handle.read(size + 1)
         require_audio(len(original) == size and hashlib.sha256(original).hexdigest() == expected.lower())
-        if WINDOWS:
+        if kind == 'm4a':
+            duration = m4a_original_duration(original)
+        elif WINDOWS:
             rate, samples = windows_original_samples(original, kind)
         else:
             rate, channels, expected_samples = (wav_structure if kind == 'wav' else mp3_structure)(original)
@@ -369,7 +430,8 @@ def audio_original(request, kind):
                 # give a file more samples than its frame headers describe.
                 require_audio(samples == expected_samples if kind == 'wav' else 0 < samples <= expected_samples)
         require_audio(fingerprint(handle) == stamp)
-    return dict(audio_url=prefix + base64.b64encode(original).decode('ascii'), duration=samples / rate, bytes=size)
+    return dict(audio_url=prefix + base64.b64encode(original).decode('ascii'),
+                duration=duration if kind == 'm4a' else samples / rate, bytes=size)
 
 
 class Media:
@@ -512,6 +574,11 @@ class Media:
         if count > MAX_FRAMES:
             raise Diagnostic(SMALLER)
         times = [float(start + i / rate) for i in range(count)]
+        # A decimal approximation of a sparse rate (e.g. 1/300 fps) can
+        # put the last rational point just below b but round it to b on
+        # the wire. Keep the valid prefix; never emit the exclusive end.
+        if len(times) > 1 and times[-1] == b:
+            times.pop()
         if times[-1] >= b or any(x >= y for x, y in zip(times, times[1:])):
             raise Diagnostic('Use a lower frame rate for distinct timestamps.')
         return self.images(times, (x, y, x + cw, y + ch), (ow, oh))
@@ -572,9 +639,21 @@ def load_worker_module(name):
     return module
 
 
+def windows_bytes(handle, size, expected):
+    if size > MAX_WINDOWS_MP4:
+        raise Diagnostic('The original MP4 exceeds the Windows decoder’s 256 MiB limit. Use a dedicated decoder environment.')
+    data = handle.read(size + 1)
+    if len(data) != size or (expected is not None and
+            (not isinstance(expected, str) or len(expected) != 64 or
+             hashlib.sha256(data).hexdigest() != expected.lower())):
+        raise Diagnostic(CHANGED)
+    return data
+
+
 def windows_video(data, call, metadata):
     timeline = load_worker_module('mp4_guard').inspect_mp4(data, media_starts=True)
-    with load_worker_module('winmf').Reader(data, 'mp4') as source:
+    with load_worker_module('winmf').Reader(data, 'mp4', single_use=True) as source:
+        del data  # MF owns a private copy; don't overlap the original with RGB surfaces.
         media = WindowsMedia(source, timeline)
         return media.metadata() if metadata else media.read(call)
 
@@ -610,9 +689,9 @@ class WindowsMedia(Media):
         self.size = source.width, source.height
         self.check_output_surface(*self.size)
 
-    def check_image(self, frame):
+    def check_image(self, frame, size):
         pts, image = frame
-        if not number(pts) or image.mode != 'RGB' or image.size != self.size:
+        if not number(pts) or image.mode != 'RGB' or image.size != size:
             raise Diagnostic('Frame is damaged or changes geometry. Try a different interval.')
         return pts
 
@@ -624,7 +703,7 @@ class WindowsMedia(Media):
             first = next(frames, None)
             if first is None:
                 raise Diagnostic('The video has no decodable frame.')
-            self.check_image(first)
+            self.check_image(first, self.size)
         return dict(duration_seconds=self.duration, width=self.size[0], height=self.size[1],
                     source_fps=fps, has_audio=self.audio is not None)
 
@@ -632,14 +711,15 @@ class WindowsMedia(Media):
         # Mirror PyAV's sparse-seek/dense-decode behavior. Retain just the two
         # frames around the requested presentation time, never a frame list.
         pos = 0
+        region = box[2] - box[0], box[3] - box[1]
         while pos < len(times):
-            with closing(self.source.images(max(0, times[pos] - self.video_offset - .5))) as frames:
+            with closing(self.source.images(max(0, times[pos] - self.video_offset - .5), box=box)) as frames:
                 current = None
                 following = next(frames, None)
                 while pos < len(times):
                     t = times[pos]
                     while following is not None:
-                        pts = self.check_image(following)
+                        pts = self.check_image(following, region)
                         if current is not None and pts < current[0]:
                             raise Diagnostic('Video timestamps are unavailable.')
                         if pts + self.video_offset > t + 1e-7:  # one MF timestamp tick
@@ -647,7 +727,7 @@ class WindowsMedia(Media):
                         current, following = following, next(frames, None)
                     if current is None:
                         raise Diagnostic('No visible frame at a requested time. Try a narrower interval or audio only.')
-                    yield dict(timestamp_seconds=t, image_url=encode_picture(current[1], box, size))
+                    yield dict(timestamp_seconds=t, image_url=encode_picture(current[1], (0, 0, *region), size))
                     pos += 1
                     if pos == len(times) or times[pos] - t > 5:
                         break
@@ -769,15 +849,7 @@ def execute(request):
             # Digest, like path, must come from the host binding, not the call.
             expected = request.get('sha256')
             if WINDOWS:
-                size = stamp[2]
-                if size > MAX_WINDOWS_MP4:
-                    raise Diagnostic('The original MP4 exceeds the Windows decoder’s 256 MiB limit. Use a dedicated decoder environment.')
-                data = handle.read(size + 1)
-                if len(data) != size or (expected is not None and
-                        (not isinstance(expected, str) or len(expected) != 64 or
-                         hashlib.sha256(data).hexdigest() != expected.lower())):
-                    raise Diagnostic(CHANGED)
-                output = windows_video(data, call, metadata)
+                output = windows_video(windows_bytes(handle, stamp[2], expected), call, metadata)
             else:
                 if expected is not None:
                     if (not isinstance(expected, str) or len(expected) != 64 or

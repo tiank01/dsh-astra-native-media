@@ -1,6 +1,6 @@
-"""Fail-closed preflight for the Windows MP4 fallback, not a decoder.
+"""Fail-closed preflight for Windows MP4 video and standalone AAC, not a decoder.
 
-Accept one ordinary, self-contained AVC video and optionally one AAC-LC track.
+Require a self-contained AVC video (with optional AAC-LC) or one AAC-LC track.
 No fragments, references, extra tracks, or geometry the fallback cannot apply.
 Treat compressed payloads and negotiated decoder output as untrusted afterward.
 """
@@ -16,6 +16,11 @@ MAX_SIDE = 4096
 MAX_PIXELS = 4096 * 2160
 MAX_SECONDS = 24 * 60 * 60
 MATRIX = (65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
+AAC_FRAME = 1024  # AAC-LC only; the 960-sample configuration is excluded by esds.
+AAC_RATES = (96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050,
+             16_000, 12_000, 11_025, 8_000, 7_350)
+# Use the documented Media Foundation sampling rates for both M4A backends.
+M4A_RATES = frozenset(AAC_RATES[3:-1])
 BRANDS = {b'isom', b'mp41', b'mp42', b'avc1', b'M4V '} | {
     b'iso' + bytes([v]) for v in range(ord('2'), ord('9') + 1)
 }
@@ -32,9 +37,12 @@ class Bits:
         self.left = len(data) * 8
 
     def take(self, count=1):
-        require(self.left >= count, 'Truncated codec configuration.')
-        self.left -= count
+        self.skip(count)
         return (self.value >> self.left) & ((1 << count) - 1)
+
+    def skip(self, count):
+        require(0 <= count <= self.left, 'Truncated codec configuration.')
+        self.left -= count
 
     def ue(self):
         zeros = 0
@@ -149,15 +157,57 @@ def esds(data, rate, channels):
     require(not extra and not rest and sl == b'\x02' and 2 <= len(asc) <= 8)
     bits = Bits(asc)
     require(bits.take(5) == 2, 'Expected AAC-LC audio.')
-    rates = (96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050,
-             16_000, 12_000, 11_025, 8_000, 7_350)
     index = bits.take(4)
-    frequency = bits.take(24) if index == 15 else rates[index] if index < len(rates) else 0
+    frequency = bits.take(24) if index == 15 else AAC_RATES[index] if index < len(AAC_RATES) else 0
     require(frequency == rate and bits.take(4) == channels and bits.take(3) == 0)
     if bits.left >= 17:
         require(bits.take(11) == 0x2b7 and bits.take(5) == 5 and not bits.take(),
                 'AAC spectral band replication is not supported by the fallback.')
     require(not bits.take(bits.left))
+
+
+def aac_access_unit(data, channels):
+    # A successful MF read and correct PCM length do not prove each compressed
+    # unit had audio: it can conceal corrupt packets after decoder startup.
+    # Check a bounded AAC-LC envelope on both backends before decoding. This
+    # is not entropy validation or an integrity check for arbitrary bit flips.
+    require(3 <= len(data) <= 8192 and data[-1] != 0, 'Invalid AAC access unit.')
+    padding = (data[-1] & -data[-1]).bit_length() - 1
+    require((int.from_bytes(data[-2:], 'big') >> padding) & 7 == 7, 'Missing AAC end element.')
+    bits = Bits(data)
+    element = bits.take(3)
+    for _ in range(8):  # bounded optional data/fill elements before the coded channels
+        if element == 4:
+            bits.skip(4)  # element_instance_tag
+            align, size = bits.take(), bits.take(8)
+            if size == 255:
+                size += bits.take(8)
+            if align:
+                bits.skip(bits.left % 8)
+            bits.skip(size * 8)
+        elif element == 6:  # fill element, e.g. the encoder identifier
+            size = bits.take(4)
+            if size == 15:
+                size += bits.take(8) - 1
+            if size:
+                require(bits.take(4) not in (13, 14), 'Unexpected AAC spectral band replication.')
+                bits.skip(size * 8 - 4)
+        else:
+            break
+        element = bits.take(3)
+    require(element == channels - 1, 'Expected a coded mono or stereo AAC element.')  # SCE or CPE
+    bits.take(4)  # element_instance_tag
+    common_window = element == 1 and bits.take()
+    if not common_window:
+        bits.take(8)  # global_gain
+    require(not bits.take(), 'Invalid AAC individual channel stream header.')
+    short = bits.take(2) == 2  # EIGHT_SHORT_SEQUENCE
+    bits.take()  # window shape
+    if short:
+        bits.take(11)  # max_sfb and scale_factor_grouping
+    else:
+        bits.take(6)  # max_sfb
+        require(not bits.take(), 'AAC-LC does not support prediction.')
 
 
 class MP4:
@@ -259,7 +309,7 @@ class MP4:
         children = self.children((s + 8, e), (b'url ',))
         self.full(children[b'url '], 4, flags=(1,))  # local flag, no URI bytes
 
-    def sample_entry(self, box, video, geometry):
+    def sample_entry(self, box, video, geometry, *, original_aac=False):
         s, e = box
         self.full(box, 8, exact=False)
         require(self.at('I', s + 4) == (1,))
@@ -295,7 +345,7 @@ class MP4:
         if b'btrt' in children:
             a, b = children[b'btrt']
             require(b - a == 12)
-        return nal_size
+        return (rate >> 16, channels) if original_aac else nal_size
 
     def roll_groups(self, tables, samples):
         require((b'sgpd' in tables) == (b'sbgp' in tables))
@@ -364,6 +414,19 @@ class MP4:
         require(elapsed <= duration <= max(elapsed, end))
         return first, end
 
+    def aac_timing(self, tables, packets, duration):
+        # A partial final access unit still decodes AAC_FRAME samples. Prove
+        # that stts describes the whole track and cannot hide gaps or frames.
+        _, n, deltas = self.table(tables[b'stts'], 'II')
+        require(n <= 2)
+        count = elapsed = 0
+        for i, (run, delta) in enumerate(iter_unpack('>II', deltas)):
+            require(run > 0 and (delta == AAC_FRAME or (i == n - 1 and run == 1 and 0 < delta < AAC_FRAME)))
+            count += run
+            elapsed += run * delta
+        require(count == packets and elapsed == duration, 'Inconsistent AAC sample timing.')
+        return 0, elapsed
+
     def video_sample(self, start, end, length_size):
         picture = False
         while start < end:
@@ -380,7 +443,7 @@ class MP4:
             start += length
         require(picture)
 
-    def chunks(self, tables, sizes, mdat, nal_size):
+    def chunks(self, tables, sizes, mdat, nal_size, *, aac_channels=0):
         use64 = b'co64' in tables
         require(use64 != (b'stco' in tables))
         fmt = 'Q' if use64 else 'I'
@@ -404,7 +467,7 @@ class MP4:
             require(start >= last_end and sample_index + per_chunk <= samples and start < mdat[1])
             sample_index += per_chunk
             end = start
-            if uniform and not nal_size:
+            if uniform and not (nal_size or aac_channels):
                 end += uniform * per_chunk
                 require(end <= mdat[1])
             else:
@@ -413,6 +476,8 @@ class MP4:
                     require(0 < size <= mdat[1] - end, 'MP4 sample exceeds its local media data.')
                     if nal_size:
                         self.video_sample(end, end + size, nal_size)
+                    if aac_channels:
+                        aac_access_unit(self.data[end:end + size], aac_channels)
                     end += size
             last_end = end
             yield start, end
@@ -446,7 +511,7 @@ class MP4:
         return (begin, begin + min(requested, available, Fraction(track_len - start, movie_scale)),
                 Fraction(media_start, media_scale))
 
-    def track(self, box, mdat, movie_scale, movie_len):
+    def track(self, box, mdat, movie_scale, movie_len, *, original_aac=False):
         trak = self.children(box, (b'tkhd', b'mdia'), (b'edts', b'udta'))
         if b'udta' in trak:
             self.user_data(trak[b'udta'])
@@ -458,6 +523,7 @@ class MP4:
         component, handler = self.at('I4s', mdia[b'hdlr'][0] + 4)
         require(component == 0 and handler in (b'vide', b'soun'), 'Unsupported MP4 track type.')
         video = handler == b'vide'
+        require(not original_aac or not video, 'Expected a standalone AAC audio track.')
         header = b'vmhd' if video else b'smhd'
         minf = self.children(mdia[b'minf'], (header, b'dinf', b'stbl'))
         self.full(minf[header], 12 if video else 8, flags=(1,) if video else (0,))
@@ -465,7 +531,7 @@ class MP4:
         tables = self.children(minf[b'stbl'], (b'stsd', b'stts', b'stsc', b'stsz'),
                                (b'stco', b'co64', b'ctts', b'stss', b'sdtp') if video
                                else (b'stco', b'co64', b'sgpd', b'sbgp'))
-        nal_size = self.sample_entry(tables[b'stsd'], video, geometry)
+        entry = self.sample_entry(tables[b'stsd'], video, geometry, original_aac=original_aac)
         sizes = self.sample_sizes(tables[b'stsz'])
         samples = sizes[1]
         self.roll_groups(tables, samples)
@@ -478,22 +544,47 @@ class MP4:
                 previous = index
         if b'sdtp' in tables:
             self.full(tables[b'sdtp'], 4 + samples)
-        first, last = self.composition(tables, samples, media_len)
-        timing = self.edit(trak.get(b'edts'), video, track_len, movie_scale, media_scale, first, last)
+        first, last = (self.aac_timing(tables, samples, media_len) if original_aac
+                       else self.composition(tables, samples, media_len))
+        edit_box = trak.get(b'edts')
+        timing = self.edit(edit_box, video, track_len, movie_scale, media_scale, first, last)
         require(timing[0] < timing[1])
-        return tid, video, timing, self.chunks(tables, sizes, mdat, nal_size)
+        if original_aac:
+            rate, channels = entry
+            # Permit ordinary leading AAC priming (including 2112 samples),
+            # not an arbitrary edited excerpt or a silent lead-in. Allow only
+            # bounded tail padding and ordinary movie timebase rounding.
+            begin, end, start = timing
+            available = Fraction(last, rate) - start
+            tail = rounding(movie_scale) + (Fraction(AAC_FRAME, rate) if edit_box is not None else 0)
+            require(media_scale == rate and rate in M4A_RATES and begin == 0 and start * rate <= 3 * AAC_FRAME
+                    and available - end <= tail
+                    and abs(Fraction(movie_len, movie_scale) - end) <= rounding(movie_scale),
+                    'Unsupported standalone AAC presentation edit.')
+            pos = mdat[0]
+            for chunk_start, chunk_end in self.chunks(tables, sizes, mdat, 0, aac_channels=channels):
+                require(chunk_start == pos, 'Unreferenced data in standalone AAC media.')
+                pos = chunk_end
+            require(pos == mdat[1], 'Unreferenced data in standalone AAC media.')
+            # Prefer the exact media sample clock when a slightly shorter edit
+            # differs only by movie-scale rounding (e.g. 20 min + one sample).
+            duration = available if available - end <= rounding(movie_scale) else end
+            return dict(rate=rate, channels=channels, packets=samples, media_samples=media_len,
+                        duration=duration, movie_duration=Fraction(movie_len, movie_scale), data_range=mdat)
+        return tid, video, timing, self.chunks(tables, sizes, mdat, entry)
 
     def user_data(self, box):
         meta = self.children(box, (), (b'meta', b'free', b'skip')).get(b'meta')
         if meta is not None:
             self.metadata(meta)
 
-    def inspect(self, media_starts):
+    def inspect(self, media_starts=False, *, original_aac=False):
         root = self.children((0, len(self.data)), (b'ftyp', b'moov', b'mdat'), repeated=(b'free', b'skip', b'wide'))
         s, e = root[b'ftyp']
         require(self.data[4:8] == b'ftyp' and 8 <= e - s <= 128 and (e - s) % 4 == 0)
-        require(self.at('4s', s)[0] in BRANDS
-                and all(brand in BRANDS for brand, in iter_unpack('>4s', self.data[s + 8:e])),
+        brands = (BRANDS - {b'avc1', b'M4V '}) | {b'M4A '} if original_aac else BRANDS
+        require(self.at('4s', s)[0] in brands
+                and all(brand in brands for brand, in iter_unpack('>4s', self.data[s + 8:e])),
                 'Unsupported MP4 file brand.')
         moov = self.children(root[b'moov'], (b'mvhd',), (b'udta', b'meta', b'free', b'skip'), (b'trak',))
         if b'udta' in moov:
@@ -502,6 +593,9 @@ class MP4:
             self.metadata(moov[b'meta'])
         scale, length = self.times(moov[b'mvhd'], is_movie=True)
         tracks = moov.get(b'trak', [])
+        if original_aac:
+            require(len(tracks) == 1, 'Expected exactly one standalone AAC track.')
+            return self.track(tracks[0], root[b'mdat'], scale, length, original_aac=True)
         require(1 <= len(tracks) <= 2, 'Expected one video track and at most one audio track.')
         ids, seen, ranges = set(), set(), []
         audio_start = audio_end = audio_media_start = video_media_start = video_end = None
@@ -549,3 +643,9 @@ def inspect_mp4(data: bytes, *, media_starts=False) -> dict:
     """
     require(type(data) is bytes, 'Expected immutable MP4 bytes.')
     return MP4(data).inspect(media_starts)
+
+
+def inspect_m4a(data: bytes) -> dict:
+    """Validate an ordinary single-track AAC-LC file and return its exact timing and layout."""
+    require(type(data) is bytes, 'Expected immutable M4A bytes.')
+    return MP4(data).inspect(original_aac=True)

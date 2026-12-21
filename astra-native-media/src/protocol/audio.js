@@ -1,4 +1,4 @@
-import { hash, MiB } from '../media/index.js'
+import { audioPrefix, hash, MiB } from '../media/index.js'
 import { step } from './policy.js'
 
 function reject(code = 'audio-invalid') {
@@ -25,17 +25,27 @@ function userText(content) {
 }
 
 export async function prepareAudio(chain, body, refs, signal, approval) {
-  const {confirmation, question} = approval ?? {}
-  const last = body.input.at(-1)
+  const {confirmation, approvedText, question, context = []} = approval ?? {}
+  // Only walk back over the exact text of authenticated Desktop events.
+  // Never scan history for a matching confirmation or trust a tag in prose.
+  const index = body.input.length - context.length - 1
+  const last = body.input[index]
+  for (const [i, text] of context.entries()) {
+    const item = body.input[index + i + 1]
+    if (item?.role !== 'user' || userText(item.content) !== text) reject()
+  }
   if (body.stream !== true || body.store === true || body.previous_response_id || body.conversation || refs?.size !== 1 ||
-      typeof question !== 'string' || !question.trim() || typeof confirmation !== 'string' ||
-      !/^确认整份发送 [a-f0-9]{32} $/.test(confirmation.slice(0, -question.length)) || !confirmation.endsWith(question) ||
-      last?.role !== 'user' || userText(last.content) !== confirmation) reject()
+      typeof question !== 'string' || !question.trim() || last?.role !== 'user') reject()
+  if (approvedText !== undefined) {
+    if (confirmation !== undefined || typeof approvedText !== 'string' || !approvedText.trim() || userText(last.content) !== approvedText) reject()
+  } else if (typeof confirmation !== 'string' || !/^确认整份发送 [a-f0-9]{32} $/.test(confirmation.slice(0, -question.length)) ||
+      !confirmation.endsWith(question) || userText(last.content) !== confirmation) reject()
   checkHistory(body)
   const ref = refs.values().next().value
   const format = chain.audioFormat
-  const prefix = format === 'wav' ? 'data:audio/wav;base64,' : format === 'mp3' ? 'data:audio/mpeg;base64,' : null
+  const prefix = audioPrefix(format)
   if (!prefix || !ref?.file || !/^[a-f0-9]{64}$/.test(ref.digest)) reject()
+  chain.diagnostics.stats.decodeRuns++
   const {audio_url, duration, bytes} = await chain.run(ref.file, {type:'audio_original', format}, signal, ref.digest) ?? {}
   signal?.throwIfAborted()
   if (typeof audio_url !== 'string' || !audio_url.startsWith(prefix) || !Number.isFinite(duration) ||
