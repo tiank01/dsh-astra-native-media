@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
-import {autoVideo, desktopContext, submitted} from '../astra-native-media/src/host/grants.js'
+import {autoVideo, desktopContext, markAutomaticVideo, rejectedVideoInput, submitted} from '../astra-native-media/src/host/grants.js'
 
 // Exercise the command boundary of the actual browser script without rendering,
 // installing a plugin, or emulating React, the DOM or a DSH session.
@@ -21,6 +21,41 @@ test('client is lazy, session-keyed, has a fixed optional link and no polling', 
   assert.doesNotMatch(source, /\b(?:setInterval|setTimeout|fetch|XMLHttpRequest|localStorage|sessionStorage)\b/)
   assert.deepEqual(source.match(/https?:\/\/[^']+/g), ['https://github.com/tiank01/astra-av-probe'])
   assert.match(source, /referrerPolicy: 'no-referrer'/)
+})
+
+test('a blank session shows only fresh local check feedback, not raw command text', () => {
+  const {blankFeedbackBaseline, blankFeedback} = runInNewContext(`${helpers}\n;({blankFeedbackBaseline, blankFeedback})`)
+  const node = (seq, text) => ({kind:'command',data:{name:'astra',seq,outcome:text ? {kind:'success',text} : null}})
+  const old = node(4,'本地自检：通过。')
+  const baseline = blankFeedbackBaseline(old)
+  assert.equal(blankFeedback(baseline,old).label,null)
+  const pending = blankFeedback(baseline,node(5))
+  const failed = blankFeedback(pending,node(5,'private details\n本地自检：未通过。'))
+  assert.equal(failed.label,'firstCheckFail')
+  assert.doesNotMatch(JSON.stringify(failed),/private details/)
+  assert.equal(blankFeedback(failed,node(6,'上次本地自检：未通过。')).label,'firstStatusFail')
+})
+
+test('only the authorized occurrence of a repeated MP4 reference gets a selected hint', () => {
+  const path = 'sample clip.mp4', original = `@"${path}" 请比较首尾画面`
+  const human = {content:[{type:'text',text:original}]}
+  const text = {type:'input_text', text:original}
+  const ref = {type:'input_video_reference',video_id:'current',execution:'client'}
+  const item = {role:'user',content:[text,ref]}, old = {role:'user',content:[text]}
+  const body = {input:[old,item]}, refs = new Map([['current',{marker:path}]])
+  assert.equal(markAutomaticVideo(body,old,human,refs,original),false)
+  assert.equal(markAutomaticVideo(body,item,human,refs,original),true)
+  assert.match(item.content[0].text,/本轮已绑定的视频/)
+  assert.doesNotMatch(item.content[0].text,/sample clip|Unselected|requires a current grant/)
+  assert.equal(item.content[1],ref)
+  assert.equal(old.content[0].text,original)
+})
+
+test('file checks and explicit restrictions are not video requests; mixed tasks are refused', () => {
+  const input = text => [{type:'text',text:`@sample.mp4 ${text}`}]
+  for (const text of ['计算校验值','不要读取中间部分','仅本地处理，不要发送']) assert.ok(!autoVideo(input(text)))
+  assert.ok(autoVideo(input('请对比开头与结尾的画面和声音')))
+  assert.ok(rejectedVideoInput(input('@second.wav 请比较两份内容'))?.mixed)
 })
 
 test('both locales lead with one MP4 and a viewing request, not a command', () => {

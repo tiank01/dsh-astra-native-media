@@ -13,8 +13,11 @@ export function publicAudioFormat(name) {
 }
 const grantable = name => extension(name) === 'mp4' || !!publicAudioFormat(name)
 const recordingFormat = name => publicAudioFormat(name) ?? unopenedAudioFormats.find(format => extension(name) === format)
-const refPattern = String.raw`(?<![\w.@])@(?:"([^"\r\n]+)"|“([^”\r\n]+)”|([^@\s"“”\x60<>|?*，。；：！？、]+?\.(?:mp4|${[...publicAudioFormats, ...unopenedAudioFormats].join('|')}))(?=$|[\s,，。；;:：!！?？)）、]|\p{Script=Han}))`
-const fileChips = text => Array.from(text.matchAll(new RegExp(refPattern, 'giu')), m => ({marker:m[0], path:m[1] || m[2] || m[3]}))
+const referencePattern = suffix => String.raw`(?<![\w.@])@(?:"([^"\r\n]+)"|“([^”\r\n]+)”|([^@\s"“”\x60<>|?*，。；：！？、]+?\.${suffix})(?=$|[\s,，。；;:：!！?？)）、]|\p{Script=Han}))`
+const refPattern = referencePattern(`(?:mp4|${[...publicAudioFormats, ...unopenedAudioFormats].join('|')})`)
+const anyFileRef = referencePattern('[a-z0-9]+')
+const fileChips = (text, pattern = refPattern) => Array.from(text.matchAll(new RegExp(pattern, 'giu')), m => ({marker:m[0], path:m[1] || m[2] || m[3]}))
+const unopenedVideoFormats = new Set(['mov','mkv','webm'])
 
 // Commands are read from one freshly appended human event, never reconstructed
 // from conversation text, derived summaries, inherited nodes or replay history.
@@ -76,7 +79,8 @@ export function nativeOnly(content) {
 }
 
 const videoPath = /(?<![\w.])@(?:"([^"\r\n]+\.mp4)"|“([^”\r\n]+\.mp4)”|([^\s"“”`<>|?*，。；：！？、]+?\.mp4))(?=$|[\s,，。；;:：!！?？)）、]|\p{Script=Han})/iu
-export const mediaReference = text => videoPath.test(text) || fileChips(text).some(chip => grantable(chip.path) || recordingFormat(chip.path))
+export const mediaReference = text => videoPath.test(text) || fileChips(text, anyFileRef).some(chip =>
+  grantable(chip.path) || recordingFormat(chip.path) || unopenedVideoFormats.has(extension(chip.path)))
 
 export function multipleVideos(content) {
   const text = content.filter(p => p.type === 'text').map(p => p.text).join('\n')
@@ -84,7 +88,7 @@ export function multipleVideos(content) {
   const files = content.filter(p => p.type === 'file' && extension(p.attachment?.name) === 'mp4')
   if (chips.length + files.length < 2) return false
   const prose = chips.reduce((value, chip) => value.replace(chip.marker, ' '), text)
-  return !videoNonTask(prose) && !videoFileTask(prose) && !videoRefusal(prose)
+  return !videoNonTask(prose) && !videoFileTask(text) && !videoRefusal(prose)
 }
 
 // Bind read restrictions to their direct action (“不要猜测无法读取的片段”
@@ -93,10 +97,13 @@ export function multipleVideos(content) {
 const mediaObject = '(?:(?:全部|整个|任何|本|该|[这那](?:个|段|份|部)?|(?:上面|刚才)的)?(?:MP4|视频|录音|音频|附件|文件|媒体|原件|原片|画面|片段|片子|音轨|数据|声画|声音|内容|它们?)(?:的(?:文件|原件|画面|音轨|内容|数据))?)'
 const readModifiers = '(?:再|去|继续|直接|擅自|自行|自动|尝试|你们?)*'
 const readAction = `(?:访问|读取|播放|观看|解码|抽帧|(?:用|使用)(?:原生视频(?:理解|读取|功能)?|${mediaObject}$)|(?:[看听读]|看到|分析|处理|识别)(?=$|${mediaObject}))`
-const transferAction = new RegExp(`上传|发送|转发|外[传发]|分享|提交|转交|交给|联网|发(?:给|出|走|到)|传(?:给|出|到)|[发传](?=$|${mediaObject})`, 'iu')
+const transferAction = new RegExp(`上传|发送|转发|外[传发]|分享|提交|转交|交给|传输|交(?:到|至)(?:云端|外部|线上)|离开(?:本[地机]|(?:这台|当前)?设备)|联网|发(?:给|出|走|到|至)|传(?:给|出|到|至)|[发传](?=$|${mediaObject})`, 'iu')
 const mediaNegation = '(?:不要|不用|不必|无需|不许|不得|禁止|勿|不允许|不准|拒绝|不想|不希望|不同意|不让|不再|不能|不可(?:以)?|未授权|(?<![区识分差特类级个判辨告])别|部分别|不)'
-const refusalStart = new RegExp(mediaNegation, 'u')
+const refusalStart = new RegExp(mediaNegation, 'gu')
 const deniedRead = new RegExp(`${mediaNegation}${readModifiers}(?:(?:把|将)${mediaObject}${readModifiers})?${readAction}`, 'iu')
+const deniedRemote = new RegExp(`${mediaNegation}${readModifiers}(?:(?:把|将|让)${mediaObject}${readModifiers})?(?:上网|联网|出境|对外提供|(?:在|用)?云端(?:分析|处理|读取|解码))`, 'iu')
+const restrictedLocal = new RegExp(`^(?:请|要求|必须)?${mediaObject}?限(?:在|于)?(?:本[地机]|离线)(?:处理|读取|解码|运行|$)`, 'iu')
+const refusedRemote = /\b(?:no\s+(?:network|internet|cloud)|(?:remotely|over (?:the )?network)\s+is\s+(?:not allowed|prohibited)|keep (?:this|the) (?:file|audio|recording|video|attachment) on (?:this|my) (?:machine|device))\b/iu
 
 // Only discard exact fallback clauses, not a refusal in the same message.
 export function videoRefusal(text) {
@@ -104,29 +111,57 @@ export function videoRefusal(text) {
   const clauses = text.replace(/\s+/gu, '').replaceAll('能不能', '能否').split(/[，,；;。！？!?]/u)
   return clauses.some(clause => {
     if (/^(?:不要|不用|禁止)(?:回退|用普通工具|用脚本抽帧)$/u.test(clause)) return false
-    const refusal = refusalStart.exec(clause)
-    return (refusal !== null && transferAction.test(clause.slice(refusal.index + refusal[0].length))) ||
-      deniedRead.test(clause) || /^(?:请)?别$|(?:仅|只)(?:限|能|许|允许)?(?:在?本[地机]|离线)/u.test(clause) ||
-      /(?:停止|停下|暂停|撤销)(?=$|观看|读取|上传|发送|播放|分析|处理|访问|授权)|收回授权|^(?:请|要求|必须|就)?(?:在?本[地机]|离线)处理|保持离线/u.test(clause)
-  }) ||
+    // “Do not omit the upload step” restricts the answer, not the action.
+    for (const refusal of clause.matchAll(refusalStart)) {
+      const after = clause.slice(refusal.index + refusal[0].length)
+      if (/^(?:遗漏|省略|漏掉)/u.test(after)) continue
+      if (transferAction.test(after)) return true
+      break
+    }
+    return (
+      deniedRead.test(clause) || deniedRemote.test(clause) || restrictedLocal.test(clause) || /^(?:请)?别$|(?:仅|只)(?:限|能|许|允许)?(?:在?本[地机]|离线)/u.test(clause) ||
+      /(?:停止|停下|暂停|撤销)(?=$|观看|读取|上传|发送|播放|分析|处理|访问|授权)|收回授权|^(?:请|要求|必须|就)?(?:在?本[地机]|离线)处理|保持离线/u.test(clause))
+  }) || refusedRemote.test(text) ||
     /\b(?:(?:do\s+not|don['’]t|never|must\s+not|cannot|can['’]t|without|no|not\s+(?:allowed\s+to|for))\s+(?:(?:ever|directly|automatically|actually|further|any|explicitly|externally|media|video|file|external|third-party|cloud|should\s+be|under\s+any\s+circumstances|for\s+any\s+reason)\s+)*(?:upload\w*|send\w*|shar\w*|read\w*|watch\w*|listen\w*|play\w*|process\w*|expos\w*|access\w*|transmi\w*|network)|(?:upload\w*|shar\w*|transmi\w*)\s+(?:is|are)\s+(?:not\s+allowed|forbidden|prohibited)|(?:local(?:ly)?|on-device)\s+only|only\s+(?:local(?:ly)?|on-device)|keep .{1,40} local|offline|revoke|stop\s+(?:reading|watching|uploading|sending))\b/iu.test(text)
 }
 
 // Keep file-management and plugin-development requests out of automatic
 // access without treating words such as “整理” or “代码” as refusal signals.
-const fileObject = '(?:它|(?:这[个段份部]|该|此)?(?:MP4|视频文件|文件夹?|附件|视频))'
+const fileQuantity = '(?:这|那)?(?:[一二两三四五六七八九十多几]+|[0-9]+)[个份段部]'
+const fileObject = `(?:它们?|(?:这[个段份部]|该|此|这些|${fileQuantity})?(?:MP4|视频文件|录音文件|文件夹?|附件|视频|录音))`
 const fileOperation = '(?:重命名|改名|改个名字|换个名字|删除|删掉|移动|复制|转码|压缩|剪辑|提取音轨|抽帧)'
 const fileAction = new RegExp(`^(?:(?:把|将|给|对)${fileObject})?(?:${fileOperation}(?:一下)?(?:${fileObject})?(?:$|[为成到].+)|整理(?:一下)?(?:${fileObject})?(?:$|到.*(?:目录|文件夹)$))`, 'iu')
-const fileAttribute = /^(?:这[个段份部]的?)?(?:(?:文件|附件|视频)的)?(?:文件名|文件大小|视频大小|文件格式|文件属性|元数据|校验和|哈希|码率|分辨率|时长)(?:(?:是|有)?(?:多少|什么|多大|多久))?$/u
-export function videoFileTask(text) {
-  // The removed chip can be the object of “把 … 重命名”. File verbs acting
-  // on things *in* the file (e.g. “整理视频中的重点”) do not match.
-  const prompt = text.replace(videoPath, (_chip, _quoted, _curly, _plain, at) => /[把将给对]\s*$/u.test(text.slice(0, at)) ? '它' : ' ').trim()
+// Calculating or checking these file properties does not ask to read media.
+const fileDigest = '(?:(?:文件)?(?:校验[值和]|哈希(?:值)?)|SHA-?256)'
+const fileAttribute = new RegExp(`^(?:这[个段份部]的?)?(?:(?:文件|附件|视频)的)?(?:文件名|文件大小|视频大小|文件格式|文件属性|元数据|${fileDigest}|码率|分辨率|时长)(?:(?:是|有)?(?:多少|什么|多大|多久))?$`, 'iu')
+const groupedAttribute = new RegExp(`^${fileObject}的?(?:大小|名称|格式|属性|元数据|${fileDigest}|码率|分辨率|时长)(?:(?:是|有)?(?:多少|什么|多大|多久))?$`, 'iu')
+const checksumAction = new RegExp(`^计算(?:一下)?(?:${fileObject}的?)?${fileDigest}$`, 'iu')
+function fileQuestion(text, pattern) {
+  // A list of adjacent chips is a single object for file management only.
+  // Count every individual chip separately for the media eligibility limit.
+  const groups = []
+  for (const match of text.matchAll(new RegExp(pattern,'giu'))) {
+    const start = match.index, end = start + match[0].length, last = groups.at(-1)
+    if (last && /^\s*(?:和|与|以及?|、|，|,)?\s*$/u.test(text.slice(last.end,start))) last.end = end
+    else groups.push({start,end})
+  }
+  let at = 0, prose = ''
+  for (const {start,end} of groups) {
+    const before = text.slice(at,start)
+    prose += before + (/[把将给对]\s*$/u.test(before) || /^\s*的/u.test(text.slice(end)) ? '文件' : ' ')
+    at = end
+  }
+  return prose + text.slice(at)
+}
+export function videoFileTask(text, pattern = refPattern) {
+  // Use the same file-object normalization as recording requests. A chip can
+  // own a file attribute without turning a question about its contents into one.
+  const prompt = fileQuestion(text, pattern).trim()
   const clauses = prompt.replace(/\s+/gu, '').split(/[，,。；;：:！？!?]|并(?:且)?/u)
   if (clauses.some(clause => {
     const action = clause.replace(/^(?:请你?|帮我|麻烦你?|只(?:需|要)?|仅|先)+/u, '')
-    const attribute = action.replace(/^(?:查(?:看|询)?|检查|看看?|获取|读取|提取|告诉我)(?:一下)?/u, '')
-    return fileAction.test(action) || fileAttribute.test(attribute) || /^(?:这个|这份|该|此)?(?:文件|附件|视频)(?:有多大|多大|多长|多久|占多少空间)$/u.test(action)
+    const attribute = action.replace(/^(?:查(?:看|询)?|检查|看看?|获取|读取|提取|列出|对比|比较|告诉我)(?:一下)?/u, '')
+    return fileAction.test(action) || checksumAction.test(action) || fileAttribute.test(attribute) || groupedAttribute.test(attribute) || /^(?:这个|这份|该|此)?(?:文件|附件|视频)(?:有多大|多大|多长|多久|占多少空间)$/u.test(action)
   })) return true
   const action = prompt.replace(/^(?:please\s+|(?:can|could|would) you\s+|(?:just|only)\s+)*/iu, '')
   return /^(?:rename|move|delete|copy|organize|convert|compress)(?:\s+(?:(?:this|the|that)\s+)?(?:file|video|attachment|it|mp4)|\s+[^\s]+\.mp4)?(?=$|[.!?,;]|\s+(?:to|as)\b)/iu.test(action) ||
@@ -171,13 +206,40 @@ export function autoVideo(content) {
 export function audioRefusal(text) {
   // Remove chips so filenames such as “仅本地.wav” are not interpreted as prose.
   const prose = text.replace(new RegExp(refPattern, 'giu'), ' ')
-  return revoked(prose) || videoRefusal(prose) || /(?:禁止|不要|不同意|未经许可|未授权|不许)[^，；。！？\r\n]{0,30}(?:出境|离开(?:本地|设备)|交[到付]|移交)|\b(?:no\s+(?:network|internet|cloud)|(?:remotely|over (?:the )?network)\s+is\s+(?:not allowed|prohibited)|keep (?:this|the) (?:file|audio|recording) on (?:this|my) (?:machine|device))\b/iu.test(prose)
+  return revoked(prose) || videoRefusal(prose) || /(?:禁止|不要|不同意|未经许可|未授权|不许)[^，；。！？\r\n]{0,30}(?:出境|离开(?:本地|设备)|交[到付]|移交)/u.test(prose)
 }
 
 const listenTask = /听(?!说|课|觉)|转写|转(?:成)?文字|逐字稿|\b(?:listen|transcribe|transcript)\b/iu
 const analysisTask = /总结|概括|分析|识别|翻译|(?:录音|音频)里(?:有什么|是什么)|\b(?:analy[sz]e|summari[sz]e|translate|identify)\b/iu
 const recordingTarget = /录音|(?:独立|这个|这份|这段|单独的?)音频|原生音频|\b(?:recording|audio)(?!\s+track\b)\b/iu
 const videoTarget = /视频|画面|影像|片内|\b(?:video|footage|frames?)\b/iu
+
+// An otherwise eligible video task is refused rather than silently reducing
+// the supplied sources to one file. This never creates a grant; valid MP4
+// tasks still use autoVideo(), and explicit recording intent stays separate.
+export function rejectedVideoInput(content) {
+  const text = content.filter(p => p.type === 'text').map(p => p.text).join('\n')
+  const sourceText = text.replace(/(?<!`)`[^`\r\n]*`(?!`)/gu, ' ')
+  const chips = fileChips(sourceText, anyFileRef)
+  const files = content.filter(p => p.type === 'file')
+  const formats = [...chips.map(chip => extension(chip.path)), ...files.map(p => extension(p.attachment?.name))]
+  if (!formats.some(format => format === 'mp4' || unopenedVideoFormats.has(format))) return
+  const prose = chips.reduce((value, chip) => value.replace(chip.marker, ' '), sourceText)
+  if (videoNonTask(prose) || videoFileTask(sourceText, anyFileRef)) return
+  const mixed = formats.length > 1 || content.some(p => p.type !== 'text' && p.type !== 'file')
+  if (mixed) {
+    if (videoRefusal(prose)) return {refused:true}
+    // Preserve the dedicated multi-MP4 guidance for its existing case.
+    if (formats.length > 1 && formats.every(format => format === 'mp4') && content.every(p => p.type === 'text' || p.type === 'file')) return
+    return {mixed:true}
+  }
+  const format = formats[0]
+  if (!unopenedVideoFormats.has(format)) return
+  if (videoRefusal(prose)) return {refused:true}
+  // WebM is a container, not evidence of a video or a standalone recording.
+  return {format, ambiguous:format === 'webm' && !videoTarget.test(prose)}
+}
+
 function recordingFileTask(question) {
   const generic = question.replace(/(?:录音|音频)(?:文件)?(?!文件|里|中)|\b(?:recording|audio(?: file)?)\b/giu,
     name => /^\w/u.test(name) ? 'file' : '文件')
@@ -196,9 +258,7 @@ export function recordingRequest(content) {
   const formats = [...new Set([...files.map(p => recordingFormat(p.attachment?.name)), ...chips.map(chip => recordingFormat(chip.path))].filter(Boolean))]
   if (!formats.length) return
   const question = text.replace(new RegExp(refPattern, 'giu'), '').trim()
-  const fileQuestion = text.replace(new RegExp(refPattern, 'giu'), (chip, _one, _two, _three, at) =>
-    /[把将给对]\s*$/u.test(text.slice(0, at)) || /^\s*的/u.test(text.slice(at + chip.length)) ? '文件' : ' ').trim()
-  if (videoNonTask(question) || recordingFileTask(fileQuestion) || /^(?:(?:这[份段个]|该|此)?(?:录音|音频|附件|文件)|(?:this|the|a) (?:recording|audio|attachment|file))[\s。.!！]*$/iu.test(question)) return
+  if (videoNonTask(question) || recordingFileTask(fileQuestion(text, refPattern)) || /^(?:(?:这[份段个]|该|此)?(?:录音|音频|附件|文件)|(?:this|the|a) (?:recording|audio|attachment|file))[\s。.!！]*$/iu.test(question)) return
   const hasVideoTarget = videoTarget.test(question), hasRecordingTarget = recordingTarget.test(question)
   const alsoVideo = files.some(p => extension(p.attachment?.name) === 'mp4') || chips.some(chip => extension(chip.path) === 'mp4')
   // A standalone audio suffix supplies context for a genuine task without
@@ -267,35 +327,68 @@ export async function snapshotAudio(ctx, session, { paths, files, name }, signal
 
 export const audioConfirmation = /^确认整份发送 ([0-9a-f]{32}) (.+)$/u
 
+const wireText = item => typeof item?.content === 'string' ? item.content :
+  Array.isArray(item?.content) ? item.content.filter(p => p.type === 'input_text').map(p => p.text).join('') : undefined
+
+function userOccurrences(messages, input) {
+  const users = input.filter(item => item.role === 'user'), pairs = new Map()
+  let at = 0, leadingSystem = true
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      // Some routes render in-history system updates as literal user notices.
+      const notice = msg.content.filter(p => p.type === 'text').map(p => p.text).join('\n\n').trim()
+      if (!leadingSystem && notice && wireText(users[at]) === `<system-reminder>\n${notice.replaceAll('</system-reminder>','<\\/system-reminder>')}\n</system-reminder>`) at++
+      continue
+    }
+    leadingSystem = false
+    if (msg.role !== 'user' || !msg.content.some(p => ['image','file'].includes(p.type) || p.type === 'text' && p.text.length)) continue
+    const item = users[at++]
+    if (!item || (item.id != null && item.id !== msg.id)) return new Map()
+    pairs.set(msg,item)
+  }
+  return at === users.length ? pairs : new Map()
+}
+
 // DSH's file handle text includes the absolute read-only path and delegation
 // guidance. Keep that information and one-time audio codes local, even on
 // later ordinary turns after revocation. Never mutate the frozen Session.
 export function redactHandles(ctx, session, body, keep, hideVideo = false, historicVideo = false) {
   if (!Array.isArray(body.input)) return false
   const markers = new Map()
-  const recordings = new Map()
-  for (const msg of session.deriveMessages?.() ?? []) {
+  const scopedMarkers = new Map()
+  const rejectedItems = new Map()
+  const unmatchedRejected = new Map()
+  const messages = session.deriveMessages?.() ?? []
+  let occurrences
+  for (const msg of messages) {
     if (msg.role !== 'user' || msg.source?.kind !== 'user') continue
     const explicit = command({type: 'user/message', surfaceOp: 'append', data: msg})?.files
     const recording = recordingRequest(msg.content)
+    const rejected = rejectedVideoInput(msg.content)
     const refused = !recording && audioRefusal(msg.content.filter(p => p.type === 'text').map(p => p.text).join('\n'))
-    if (recording || refused) {
+    if (recording || refused || rejected) {
       // Scope these replacements to the recorded request text. A later normal
       // file operation on the same file must retain its own Desktop reference.
       const refs = new Map()
       const wire = msg.content.map(p => {
         if (p.type === 'text') {
-          for (const {path,marker} of recording ? fileChips(p.text) : []) if (recordingFormat(path)) {
-            refs.set(marker, '[Local audio reference; access requires a current grant.]')
+          for (const {path,marker} of rejected ? fileChips(p.text, anyFileRef) : recording ? fileChips(p.text) : []) if (rejected || recordingFormat(path)) {
+            refs.set(marker, rejected ? '[Rejected local file reference]' : '[Local audio reference; access requires a current grant.]')
           }
           return p.text
         }
         if (p.type !== 'file') return ''
         const marker = ctx.llm.fileRequestText(p.attachment)
-        if (marker && recordingFormat(p.attachment.name)) refs.set(marker, '[Local audio attachment; access requires a current grant.]')
+        if (marker && (rejected || recordingFormat(p.attachment.name))) refs.set(marker,
+          rejected ? '[Rejected local attachment]' : '[Local audio attachment; access requires a current grant.]')
         return marker
       }).join('')
-      if (refs.size) recordings.set(wire, refs)
+      if (rejected) {
+        occurrences ??= userOccurrences(messages,body.input)
+        const item = occurrences.get(msg)
+        if (item && wireText(item) === wire) rejectedItems.set(item,refs)
+        else if (refs.size) unmatchedRejected.set(wire,refs)
+      } else if (refs.size) scopedMarkers.set(wire,refs)
     }
     if ((historicVideo && autoVideo(msg.content)?.paths.length) || (hideVideo && multipleVideos(msg.content))) {
       // The adapter still serializes the original human prose. Hide just the
@@ -326,17 +419,27 @@ export function redactHandles(ctx, session, body, keep, hideVideo = false, histo
   }
   for (const item of body.input) {
     if (item.role !== 'user' || item === keep) continue
-    if (typeof item.content === 'string') item.content = hide(item.content, recordings.get(item.content))
+    const rejected = rejectedItems.get(item)
+    if (typeof item.content === 'string') item.content = hide(item.content,
+      rejected ?? unmatchedRejected.get(item.content) ?? scopedMarkers.get(item.content))
     else if (Array.isArray(item.content)) {
       const parts = item.content.filter(part => part.type === 'input_text')
       const joined = parts.map(part => part.text).join('')
-      const recording = recordings.get(joined)
-      if (recording && parts.length === item.content.length) {
+      const scoped = scopedMarkers.get(joined)
+      const unmatched = unmatchedRejected.get(joined)
+      if (rejected || (scoped && parts.length === item.content.length)) {
         // A reference may span several input_text parts. The adapter's
         // verified serialized text, not its incidental chunking, is the key.
-        const cleaned = hide(joined, recording)
-        if (cleaned !== joined) item.content = [{type:'input_text', text:cleaned}]
-      } else for (const part of parts) part.text = hide(part.text, recording)
+        const cleaned = hide(joined, rejected ?? scoped)
+        if (rejected && parts.length !== item.content.length) changed = true
+        if (rejected || cleaned !== joined) item.content = [{type:'input_text', text:cleaned}]
+      } else if (unmatched) {
+        // Without a verified occurrence, sanitize exact combined text only.
+        // Do not discard any image based on another message's matching words.
+        const cleaned = hide(joined,unmatched)
+        if (cleaned !== joined) item.content = item.content.flatMap(part =>
+          part === parts[0] ? [{type:'input_text',text:cleaned}] : part.type === 'input_text' ? [] : [part])
+      } else for (const part of parts) part.text = hide(part.text, scoped)
     }
   }
   return changed
@@ -349,14 +452,43 @@ export function redactVideoChips(text) {
     .reduce((value, chip) => value.replaceAll(chip.marker, '[Unselected local MP4]'), text) : text
 }
 
-export function redactAutomaticVideoPaths(messages, body) {
+// Only a verified current user occurrence can describe its source as bound.
+// This is a text hint, not an authorization; the existing reference is kept
+// untouched. Do not infer selection from identical history or file names.
+export function markAutomaticVideo(body, userItem, human, refs, original) {
+  const attached = []
+  for (const item of body.input) for (const part of Array.isArray(item.content) ? item.content : []) {
+    if (part.type === 'input_video_reference') attached.push({item,part})
+  }
+  const ref = attached[0]
+  if (attached.length !== 1 || refs.size !== 1 || ref.item !== userItem || userItem.role !== 'user' ||
+      ref.part.execution !== 'client' || !refs.has(ref.part.video_id) || wireText(userItem) !== original ||
+      !userItem.content.every(part => part.type === 'input_text' || part === ref.part)) return false
+  const label = '[本轮已绑定的视频：使用同一消息中的原生视频引用。]'
+  const {marker} = refs.get(ref.part.video_id)
+  const files = human.content.filter(part => part.type === 'file')
+  let text
+  if (files.length) {
+    const format = substitute => human.content.map(part => part.type === 'file' ? substitute : part.text).join('')
+    if (files.length !== 1 || !marker || format(marker) !== original) return false
+    text = format(label)
+  } else {
+    const chip = videoPath.exec(original)
+    if (!chip || (chip[1] || chip[2] || chip[3]) !== marker) return false
+    text = original.slice(0,chip.index) + label + original.slice(chip.index + chip[0].length)
+  }
+  userItem.content = [{type:'input_text',text}, ref.part]
+  return true
+}
+
+export function redactAutomaticVideoPaths(messages, body, keep) {
   const candidates = new Set()
   for (const message of messages) {
     if (message.role !== 'user' || message.source?.kind !== 'user' || !autoVideo(message.content)?.paths.length) continue
     candidates.add(message.content.map(part => part.text).join(''))
   }
   for (const item of body.input) {
-    if (item.role !== 'user') continue
+    if (item.role !== 'user' || item === keep) continue
     if (typeof item.content === 'string') {
       if (candidates.has(item.content)) item.content = redactVideoChips(item.content)
     } else if (item.content?.every(part => part.type === 'input_text' || part.type === 'input_video_reference')) {

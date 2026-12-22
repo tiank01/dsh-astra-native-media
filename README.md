@@ -4,7 +4,9 @@
 
 **[下载 Windows x64 版](https://github.com/tiank01/dsh-astra-native-media/releases/latest)** · [使用手册](astra-native-media/README.md) · [0.3.0-alpha.3 更新说明](RELEASE.md) · [后续计划](ROADMAP.md) · [反馈问题](https://github.com/tiank01/dsh-astra-native-media/issues)
 
-适用于 **DeepSeek Harness Desktop `0.3.0-rc.4`** 的本地标准模式主会话。当前公开发行版仍是 **alpha.3**，不是稳定版 0.3.0。由 AI 制作，非 DeepSeek 或 DeepSeek Harness 官方插件。
+适用于 **DeepSeek Harness Desktop `0.3.0-rc.4`** 的本地标准模式主会话。**主分支源码为 `0.3.0-beta.1`，未发布安装包；公开下载仍是 `0.3.0-alpha.3`**，不是稳定版。由 AI 制作，非 DeepSeek 或 DeepSeek Harness 官方插件。
+
+beta.1 修复空白会话的本地自检反馈，以及已选视频被误提示为未选中的问题。混合媒体、明确禁止外发、仅要求计算文件校验值等场景不启动原生读取。会话压缩后需重新授权。[本次验证范围](ROADMAP.md#主分支验证范围)
 
 ## 哪些内容会发给服务商？
 
@@ -32,6 +34,8 @@
 
 不需要特定关键词。一次只附一个视频，下轮要再看请重新引用。打开面板或发送 `/astra status`，核对本轮提交帧数与音频区间。只有元数据不代表看过或听过。普通模式下遇到明确拒绝或本地解码失败，可能改用普通工具，增加耗时和费用；可写「只测原生」或在插件详情开启专测。
 
+**只看几段**时可说「请比较 0–1 秒与 59–60 秒的画面和声音」。这是取样请求，不是对其余时段的访问限制。「不要读取中间部分」等禁读措辞可能使插件不介入，也不能约束 DSH 的普通工具。若有不能分享的片段，请先在本地裁掉。
+
 **听录音**：附一份 WAV 或 MP3，也可用 `@` 引用，问「请把录音转成文字」。核对文件与服务商，选择「仅本次发送」才会发送整份原件。追问不会自动重发，重新核实原话需再次确认。[手动授权与预选录音](astra-native-media/README.md#手动视频与独立录音)
 
 ## 线路与格式
@@ -45,6 +49,6 @@
 
 ## 开发与许可
 
-[插件源码](astra-native-media/)无需编译。用 Node.js 24 运行 `node --test tests/panel.test.mjs`，检查面板命令、视频意图识别和录音确认。重建 ZIP 见[构建与校验](RELEASE.md#构建与校验)。
+[插件源码](astra-native-media/)无需编译。用 Node.js 24 运行 `node --test tests/panel.test.mjs`，检查面板命令、视频意图识别和录音确认。[构建与校验](RELEASE.md#构建与校验)及现有打包脚本针对 alpha.3，请在对应发行标签使用，不适用于主分支的 beta.1。
 
 [MIT 许可证](LICENSE) · [第三方通告](astra-native-media/NOTICE.txt)

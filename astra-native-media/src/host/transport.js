@@ -1,6 +1,6 @@
 // Transport scoping adapted from dsh-responses-media (MIT, see NOTICE.txt).
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { desktopContext, redactAutomaticVideoPaths, redactHandles, redactVideoChips } from './grants.js'
+import { desktopContext, markAutomaticVideo, redactAutomaticVideoPaths, redactHandles, redactVideoChips } from './grants.js'
 import { focusRequested, freshVideoCall, step } from '../protocol/index.js'
 import { httpRejection } from '../protocol/diagnostics.js'
 
@@ -71,12 +71,12 @@ function anchoredInput(ctx, state, body, first, {id, original} = state.entry.aut
   const items = input.filter(item => !wireContext(item))
   const end = items.length - tail.length
   if (end <= 0 || !tail.every((m, i) => validated.get(m) === items[end + i])) return
-  if (first) return items[end - 1] === userItem ? {userItem} : undefined
+  if (first) return items[end - 1] === userItem ? {userItem,human} : undefined
   const callId = state.latest?.id && state.latest.source?.kind === 'tool' && typeof state.latest.toolCallId === 'string' &&
     state.latest.toolCallId === state.latest.source.callId && state.latest.toolCallId.split('|')[0]
   const output = items[end - 1]
   if (!callId || output?.type !== 'function_call_output' || output.call_id !== callId || items.indexOf(userItem) >= end - 1) return
-  return {userItem, callId, focus: {input: items.slice(0, end)}}
+  return {userItem, human, callId, focus: {input: items.slice(0, end)}}
 }
 
 function automaticRoute(route, expected) {
@@ -95,8 +95,8 @@ function hasMediaHistory(body) {
 // neither object. Scope the HTTP shim to the adapter's iterator, not consumers.
 export function transport(ctx, isLoop, ensure, current, forget, target = offlineRoute, preview) {
   const storage = new AsyncLocalStorage()
-  // IDs only. Keep the most recent turn's native attempts blocked after
-  // retirement so a DSH retry cannot become another upstream request.
+  // IDs only, scoped to the live Agent. Retiring a turn (even after a new
+  // turn has opened) must not let an adapter retry dispatch that phase again.
   const videoAttempts = new WeakMap()
   const previous = globalThis.fetch
   let stopped = false
@@ -142,7 +142,7 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
       const blocked = latest?.role === 'user' && latest.source?.kind === 'user' && preview?.consumed(agent, latest.id)
       if (blocked) throw Error(`Astra：${blocked}`)
       const attempts = videoAttempts.get(agent)
-      if (latest?.id && attempts?.messages.has(latest.id)) throw Error('Astra：本阶段视频请求已使用，不自动重试。')
+      if (latest?.id && attempts?.has(latest.id)) throw Error('Astra：本阶段视频请求已使用，不自动重试。')
       if (preview ? !preview.accept(options) : !selected(options, target)) {
         const entry = preview && current(agent)
         if (entry?.automatic) {
@@ -245,7 +245,7 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
         if (state.claimed) throw Error('Duplicate scoped request')
         state.claimed = true
       } else if (entry.automatic) {
-        if (state.claimed || videoAttempts.get(agent)?.messages.has(state.latest?.id)) {
+        if (state.claimed || videoAttempts.get(agent)?.has(state.latest?.id)) {
           state.duplicate = true
           throw Error('Duplicate video phase')
         }
@@ -353,11 +353,11 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
         {input:anchor.focus.input.filter(item => kept.has(item))}, anchor.callId) : !chain.exclusive || focusRequested(focus)))
       if (active && entry.automatic) {
         let attempts = videoAttempts.get(agent)
-        if (attempts?.turnId !== entry.automatic.id) {
-          attempts = {turnId: entry.automatic.id, messages: new Set()}
+        if (!attempts) {
+          attempts = new Set()
           videoAttempts.set(agent, attempts)
         }
-        attempts.messages.add(state.latest.id)
+        attempts.add(state.latest.id)
       }
       state.active = active
       await check()
@@ -409,8 +409,12 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
           return await ordinary('decode')
         }
       } else chain.withoutMedia(body, !entry.automatic)
-      redactHandles(ctx, agent.session, body, state.audio && body.input.at(-1 - state.audio.context.length), active && !!entry.automatic)
-      if (active && entry.automatic) redactAutomaticVideoPaths(state.messages, body)
+      const automatic = active && entry.automatic
+      if (automatic && !markAutomaticVideo(body, anchor.userItem, anchor.human, grant.refs, automatic.original)) {
+        throw Error('Unverified automatic video source text')
+      }
+      redactHandles(ctx, agent.session, body, state.audio && body.input.at(-1 - state.audio.context.length), !!automatic)
+      if (automatic) redactAutomaticVideoPaths(state.messages, body, anchor.userItem)
       const payload = JSON.stringify(body)
       await check()
       signal.throwIfAborted()

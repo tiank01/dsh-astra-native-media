@@ -15,6 +15,11 @@ window.__ModuleLoader__.load({
       dockFailed: ['未能保存偏好，请重试。', 'Could not save this preference. Try again.'],
       refresh: ['刷新状态', 'Refresh'], check: ['本地自检', 'Local check'],
       history: ['如果首条命令结果未显示，请发 /astra status 或打开此面板查看。', 'If a first command result is not shown, send /astra status or open this panel.'],
+      firstCheckPass: ['Astra 本地自检通过：MP4、WAV、MP3 可解码。未检查服务商或模型。', 'Astra local check passed: MP4, WAV and MP3 decode. The provider and model were not tested.'],
+      firstCheckFail: ['Astra 本地自检未通过。请检查解码设置和 Windows 媒体组件。未检查线路。', 'Astra local check failed. Check decoder settings and Windows media features. The provider was not tested.'],
+      firstStatusPass: ['Astra 上次本地自检通过。本次未重新检查。', 'Astra’s last local check passed. It was not run again.'],
+      firstStatusFail: ['Astra 上次本地自检未通过。本次未重新检查。', 'Astra’s last local check failed. It was not run again.'],
+      firstStatusNone: ['Astra 本会话尚无本地自检结果。可运行 /astra check。', 'No Astra local check result in this session. Run /astra check.'],
       start: ['自动模式：附一个 MP4，直接提问', 'Automatic mode: attach one MP4 and ask'],
       quickAudio: ['听录音：附一份 WAV 或 MP3，直接提问。核对弹窗中的文件和服务商，确认一次即可发送整份原件（含元数据），可能计费。', 'Attach a WAV or MP3 and ask. Check the file and provider in the prompt and confirm once to send the full original including metadata. Charges may apply.'],
       modeHint: ['正在连接本会话状态…', 'Connecting to this session’s media status…'],
@@ -181,6 +186,35 @@ window.__ModuleLoader__.load({
       } catch {
         return {error: t('failed')}
       }
+    }
+
+    const feedbackLabels = new Map([
+      ['本地自检：通过。','firstCheckPass'], ['本地自检：未通过。','firstCheckFail'],
+      ['上次本地自检：通过。','firstStatusPass'], ['上次本地自检：未通过。','firstStatusFail'],
+      ['本会话尚无本地自检结果。','firstStatusNone'],
+    ])
+    const emptyCommandSource = {getSnapshot: () => null, subscribe: () => () => {}}
+    function blankCommandSource(chat) {
+      const key = chat?.order?.at(-1)
+      return key === undefined ? emptyCommandSource : chat.nodes?.source(key) ?? emptyCommandSource
+    }
+    const commandSeq = node => node?.kind === 'command' && Number.isSafeInteger(node.data?.seq) ? node.data.seq : -1
+    function blankFeedbackBaseline(node) {
+      const seq = commandSeq(node)
+      // Suppress already settled history, but accept the result of an Astra
+      // run still pending when the blank slot first obtains its snapshot.
+      const blocked = seq < 0 || node.data.name !== 'astra' || node.data.outcome !== null
+      return {seq,blocked,label:null}
+    }
+    function blankFeedback(previous, node) {
+      const seq = commandSeq(node)
+      if (seq < previous.seq) return previous.label === null ? previous : {...previous,blocked:true,label:null}
+      if (seq === previous.seq && previous.blocked) return previous
+      const command = node?.data
+      const outcome = command?.name === 'astra' && command.outcome
+      const text = outcome?.kind === 'success' ? outcome.text : undefined
+      const label = typeof text === 'string' ? feedbackLabels.get(text.slice(text.lastIndexOf('\n') + 1)) ?? null : null
+      return seq === previous.seq && label === previous.label ? previous : {seq,blocked:false,label}
     }
 
     function validStatus(data) {
@@ -564,6 +598,28 @@ window.__ModuleLoader__.load({
         }
         const configSlot = 'plugins.bundle.config'
         ctx.slots.inject(configSlot, () => ctx.slots.register({name:configSlot,key:'@local/dsh-astra-native-media'}, DisplayPreference))
+        function BlankFeedback({useChat}) {
+          React.useSyncExternalStore(subscribeLocale,localeSnapshot)
+          const command = useChat(blankCommandSource) ?? emptyCommandSource
+          const node = React.useSyncExternalStore(command.subscribe,command.getSnapshot)
+          const [feedback,setFeedback] = useState(() => blankFeedbackBaseline(node))
+          useEffect(() => setFeedback(previous => blankFeedback(previous,node)), [node])
+          if (!feedback.label) return null
+          return h('div',{style:{display:'flex',alignItems:'center',gap:4,minWidth:0,maxInlineSize:'min(32vi, 19rem)',
+            padding:'4px 6px',borderRadius:'var(--dsw-radius-md)',background:'var(--dsw-alias-interactive-bg-hover)',
+            color:'var(--dsw-alias-label-secondary)',fontSize:12,lineHeight:1.35}},
+          h('span',{role:'status',style:{minWidth:0,overflowWrap:'anywhere'}},t(feedback.label)),
+          h('button',{type:'button','aria-label':t('close'),style:{flexShrink:0},onClick:() =>
+            setFeedback(previous => previous.seq !== feedback.seq ? previous : {...previous,blocked:true,label:null})},'×'))
+        }
+        function BlankCommandNotice({sessionId,useSession,useChat,useConversation,useAccess}) {
+          const openBlank = useSession(s => s.openState === 'open' && s.blank && !s.promptAttempted && !s.running)
+          const active = useConversation(s => s.activeTargets.size > 0)
+          const allowed = useAccess('commands/execute')
+          return sessionId && openBlank && !active && allowed ? h(BlankFeedback,{key: sessionId,useChat}) : null
+        }
+        const feedbackSlot = 'conversation.hero.options'
+        ctx.slots.inject(feedbackSlot, () => ctx.slots.register({name:feedbackSlot,id:'astra-local-check-feedback'}, BlankCommandNotice))
         function Dock({sessionId, useDocumentPortal, useAccess}) {
           React.useSyncExternalStore(subscribeLocale, localeSnapshot)
           const Portal = useDocumentPortal()
