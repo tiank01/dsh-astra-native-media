@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Astra 原生音视频 · 0.3.0-beta.1",
+    "title": "Astra 原生音视频 · 0.3.0",
     "description": "直接附一个文件或 @ 引用并提问。MP4 按需发送画面和片内声音；WAV / MP3 经本次确认后发送整份原件（含元数据），可能计费。输入框按钮默认隐藏，可在此页开启。适用于 Windows x64、DSH Desktop 0.3.0-rc.4 标准模式、本地 GPT-6.3 Astra 主会话和适配的 Responses HTTP SSE 线路。"
   }
 }

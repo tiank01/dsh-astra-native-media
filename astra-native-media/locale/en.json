@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Astra native audio and video · 0.3.0-beta.1",
+    "title": "Astra native audio and video · 0.3.0",
     "description": "Attach or @mention one file and ask. MP4 sends selected frames and sound. WAV / MP3 sends the entire original including metadata only after confirmation. Charges may apply. The optional composer shortcut is hidden by default. Requires a local GPT-6.3 Astra main session, Windows x64, DSH Desktop 0.3.0-rc.4 Standard mode and compatible Responses HTTP SSE."
   }
 }

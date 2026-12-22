@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
     const copy = {
       title: ['Astra 原生音视频', 'Astra Native Media'], close: ['关闭', 'Close'],
       showDock: ['在输入框下方显示「Astra 原生音视频」', 'Show Astra Native Media below the composer'],
-      dockHint: ['默认隐藏。直接附一个 MP4、WAV 或 MP3 提问即可。此开关只控制已有会话的面板入口，不影响读取或文件授权。', 'Hidden by default. Attach one MP4, WAV or MP3 and ask. This changes only the shortcut in existing chats, not media access or file permissions.'],
+      dockHint: ['默认隐藏。无需面板即可附 MP4 提问，或附 WAV / MP3 并确认发送。此开关只显示入口，不改变文件权限。', 'Hidden by default. Ask with an MP4, or attach a WAV / MP3 and confirm sending, without opening the panel. This changes only the shortcut, not file permissions.'],
       nativeOnlyVideo: ['自动视频只测原生', 'Native-only automatic video'],
       strictHint: ['默认关闭。开启后，从下一条直接附上或 @ 引用的 MP4 开始，原生请求被拒或解码失败时停止，不改用普通工具。普通聊天与录音不受影响。', 'Off by default. Starting with the next MP4 attachment or @mention, stop on native rejection or decode failure instead of falling back to ordinary tools. Chat and recordings are unaffected.'],
       dockUnavailable: ['当前无法更改偏好。', 'Preferences are unavailable.'],
@@ -20,16 +20,18 @@ window.__ModuleLoader__.load({
       firstStatusPass: ['Astra 上次本地自检通过。本次未重新检查。', 'Astra’s last local check passed. It was not run again.'],
       firstStatusFail: ['Astra 上次本地自检未通过。本次未重新检查。', 'Astra’s last local check failed. It was not run again.'],
       firstStatusNone: ['Astra 本会话尚无本地自检结果。可运行 /astra check。', 'No Astra local check result in this session. Run /astra check.'],
-      start: ['自动模式：附一个 MP4，直接提问', 'Automatic mode: attach one MP4 and ask'],
-      quickAudio: ['听录音：附一份 WAV 或 MP3，直接提问。核对弹窗中的文件和服务商，确认一次即可发送整份原件（含元数据），可能计费。', 'Attach a WAV or MP3 and ask. Check the file and provider in the prompt and confirm once to send the full original including metadata. Charges may apply.'],
+      start: ['自动模式开启时：附一个 MP4，直接提问', 'When Automatic mode is on: attach one MP4 and ask'],
+      quickAudio: ['听录音：附一份 WAV / MP3 并提问。核对文件和服务商，每次确认后发送整份原件（含元数据），可能计费。', 'For audio, attach one WAV / MP3 and ask. Check the file and provider, then confirm once per send. The full original (including metadata) is sent and may incur charges.'],
       modeHint: ['正在连接本会话状态…', 'Connecting to this session’s media status…'],
       coldSession: ['此会话尚未激活。继续对话后，面板会自动更新；查看状态不会唤醒会话。', 'This session is not active. The panel updates when you resume it; viewing status does not start the session.'],
       liveUnavailable: ['实时状态不可用。请点「刷新状态」或发 /astra status；不会自动重试媒体请求。', 'Live status is unavailable. Select Refresh or send /astra status. Media requests are not retried automatically.'],
-      restored: ['原生未完成，已切回普通工具', 'Native read incomplete · normal tools restored'],
-      exampleVideo: ['例如：@"素材/演示 一.mp4" 为什么最后温度一直升高？也可以直接附一个 MP4 提问。', 'Example: @"clips/my demo.mp4" Why does the temperature keep rising at the end? You can also attach one MP4 and ask.'],
-      automatic: ['本地标准主会话使用 GPT-6.3 Astra 和适配的 HTTPS Responses 线路时，Astra 自行决定本轮是否读取、读哪些片段。无需确认线路或运行 /astra grant。', 'In a standard local main session, GPT-6.3 Astra on a compatible HTTPS Responses route decides whether and what to read for this turn only. No route confirmation or /astra grant is needed.'],
+      restored: ['已转普通工具流程（未核实工具执行）', 'Switched to the ordinary tool flow (execution unverified)'],
+      ordinaryIncomplete: ['普通请求未完成', 'Ordinary request did not complete'],
+      exampleVideo: ['也可用路径：@"素材/演示 一.mp4" 里面演示了哪些步骤？', 'Or use a path: @"clips/my demo.mp4" What steps does it show?'],
+      noSetup: ['Astra 按需读取视频；不用先自检或检测线路。', 'Astra reads video as needed. No local check or route probe is required first.'],
+      automatic: ['适用于 GPT-6.3 Astra、本地标准主会话和 HTTPS Responses SSE。自动视频引用仅本轮有效，无需确认线路或运行 /astra grant。', 'Requires GPT-6.3 Astra, a standard local main session, and HTTPS Responses SSE. Automatic video access lasts for this turn only. No route confirmation or /astra grant is needed.'],
       videoCost: ['画面和片内声音按需发给当前服务商；读取和回放可能计费，已经发送的内容无法收回。', 'Requested frames and embedded audio go to your current provider. Reads and replay may cost money; sent data cannot be recalled.'],
-      videoFallback: ['写「只测原生」或在插件详情开启专测，线路拒绝或解码失败时即停止，不转普通工具。取消后不会重试。面板会更新，也可点「刷新状态」。', 'Type “只测原生” or enable native-only video in plugin details to stop on rejection or decode failure instead of using normal tools. Cancelling does not retry. The panel updates while open.'],
+      videoFallback: ['「只测原生」遇线路拒绝或解码失败即停止，不转普通工具；取消后不会重试。', 'Native-only mode (“只测原生”) stops on rejection or decode failure instead of using ordinary tools. Cancellation does not retry.'],
       more: ['手动授权与排障', 'Manual access and troubleshooting'],
       otherFlows: ['手动模式或显式文件授权：刷新状态，核对并确认线路，再选择文件。手动视频每轮先放行；独立 WAV / MP3 每次仍须明确确认发送整份原件。', 'For Manual mode or an explicit file grant, refresh, verify and confirm the route, then select the file. Allow each manual video turn first. Standalone WAV / MP3 still requires explicit confirmation each time to send the entire original.'],
       optionalCheck: ['遇到解码问题可点「本地自检」；默认使用 DSH 内置 Python 和 Windows 媒体组件。', 'Use Local check if decoding fails. By default it uses the Desktop runtime and Windows media features.'],
@@ -57,7 +59,7 @@ window.__ModuleLoader__.load({
       auto: ['自动识别文件', 'Automatic media'], manual: ['手动选择文件', 'Manual selection'], remind: ['用量提醒', 'Usage reminders'],
       reminderRule: ['开启后，本轮媒体阶段请求达到 3 次会提示费用风险。', 'Show a cost reminder when this turn reaches 3 media requests.'],
       reminder: ['媒体阶段已请求至少 3 次。继续读取或回放可能增加费用，可停止读取。', 'At least 3 media requests. Further reads or replay may cost extra. Stop to pause reading.'],
-      file: ['本会话文件授权 · 仅主智能体', 'Session grant · main agent only'],
+      file: ['本会话文件授权 · 仅主智能体', 'Session grant · main agent only'], currentReference: ['本轮视频引用', 'Video reference for this turn'],
       path: ['工作区相对路径（MP4 / WAV / MP3）', 'Workspace-relative path (MP4 / WAV / MP3)'], example: ['示例/我的 录音.wav', 'samples/my recording.wav'],
       grant: ['授权视频', 'Grant video access'], choose: ['预选录音', 'Select recording'], select: ['使用此路径', 'Use this path'],
       drop: ['使用聊天附件：关闭面板，在聊天框添加一个 MP4、WAV 或 MP3，只发送 /astra grant。再打开面板，点「刷新状态」。预选录音不会发送原件。', 'Chat attachment: close this panel, attach one MP4, WAV or MP3 and send only /astra grant. Reopen this panel and select Refresh. Selecting audio does not send it.'],
@@ -82,13 +84,40 @@ window.__ModuleLoader__.load({
       usage: ['本轮媒体状态', 'This turn’s media'], unknown: ['未知', 'Unknown'], empty: ['本轮暂无媒体提交记录', 'No media submissions this turn'],
       previous: ['上次媒体轮（仅历史）', 'Previous media turn (history only)'], standalone: ['独立录音', 'Standalone recording'],
       notCalled: ['未调用视频工具', 'Video tool not called'], metadataOnly: ['仅提交元数据', 'Only metadata submitted'],
-      noMedia: ['未提交声画', 'No frames or audio submitted'], framesOnly: ['仅提交画面', 'Only frames submitted'],
-      soundOnly: ['仅提交音轨', 'Only audio submitted'], bothTracks: ['已提交画面和音轨', 'Frames and audio submitted'],
+      notAttempted: ['未发起原生视频请求', 'No native video request started'],
+      videoWorking: ['原生视频结果待定', 'Native video result pending'],
+      readFailed: ['原生读取失败', 'Native read failed'],
+      readIncomplete: ['原生读取未完成', 'Native read did not complete'],
+      readUnknown: ['原生读取结果未能确认', 'Native read result unconfirmed'],
+      fallbackUnconfirmed: ['尚未确认是否转入普通工具流程', 'Switch to ordinary tools not confirmed'],
+      noOrdinary: ['只测原生，未转普通工具', 'Native-only: no ordinary fallback'],
+      metadataConfirmed: ['已确认提交元数据', 'Metadata submission confirmed'],
+      framesOnly: ['仅确认提交了画面', 'Only frame submission confirmed'],
+      soundOnly: ['仅确认提交了音轨', 'Only audio submission confirmed'], bothTracks: ['确认提交了画面和音轨', 'Frame and audio submissions confirmed'],
+      nextClip: ['如需核对，请重新附上 MP4 并指定要看的时段。', 'To verify a detail, attach the MP4 again and specify the time range.'],
+      nextManualClip: ['下一轮已放行；提问时请指定要核对的时段。', 'The next turn is allowed. Ask about the time range you want to verify.'],
+      nextGrantedClip: ['核对现有文件授权，再询问要核对的时段。', 'Check the existing file grant, then ask about the time range you want to verify.'],
+      nextWait: ['请等本轮结束，不要重复提交。', 'Wait for this turn to finish. Do not resubmit.'],
+      nextRefresh: ['请刷新状态，不要重复提交。', 'Refresh status. Do not resubmit.'],
+      nextOrdinary: ['请查看普通工具流程的回答。', 'Check the answer from the ordinary tool flow.'],
+      nextCheck: ['请运行本地自检。', 'Run the local check.'],
+      nextAuth: ['请检查 DSH 认证。', 'Check DSH authentication.'],
+      nextProvider: ['请向服务商核实 video_read 支持。', 'Ask your provider about video_read support.'],
+      nextLater: ['请等限流解除。', 'Wait for the rate limit to clear.'],
+      authReason: ['鉴权失败', 'Authentication failed'], limitedReason: ['已限流', 'Rate limited'], timeoutReason: ['请求超时', 'Request timed out'],
+      decodeReason: ['本地解码失败', 'Local decoding failed'], rejectedVideoReason: ['线路明确拒绝 video_read', 'Provider explicitly rejected video_read'],
+      audioLimitReason: ['录音超出限制', 'Recording exceeds limits'], audioInvalidReason: ['无法核实录音', 'Recording could not be verified'],
+      rejectedAudioReason: ['线路明确拒绝 input_audio', 'Provider explicitly rejected input_audio'],
       requests: ['API 请求', 'API requests'], completed: ['完整响应', 'Complete responses'], calls: ['原生调用（含元数据）', 'Native calls incl. metadata'],
       originals: ['整份原件提交', 'Full-file submissions'],
       'audio-limit': ['录音超出限制。请自行裁剪或转换后重新预选。', 'Recording exceeds limits. Trim or convert it yourself and select it again.'],
       'audio-invalid': ['无法核实录音。请检查文件是否完整、格式是否正确，再重新预选。', 'Cannot verify the recording. Check its integrity and format, then select it again.'],
-      frames: ['新提交帧数', 'New frames submitted'], audio: ['新提交音轨区间（秒）', 'New audio intervals (s)'], none: ['无', 'None'], reviews: ['主动回看（含重叠）', 'Requested rereads incl. overlaps'],
+      'audio-awaiting': ['等待确认整份录音，尚未发送。请在确认框核对文件和服务商。', 'Recording not sent. Review the file and provider in the confirmation prompt.'],
+      'audio-approved': ['已确认本次整份发送。请勿重复提交。', 'Full recording approved for this turn. Do not resubmit.'],
+      frames: ['确认提交的新帧数', 'Confirmed new frames'], audio: ['确认提交的音轨区间（秒）', 'Confirmed audio intervals (s)'],
+      attemptedFrames: ['尝试提交的新帧数', 'New frames attempted'], attemptedAudio: ['尝试提交的音轨区间（秒）', 'Audio intervals attempted (s)'],
+      limitedIntervals: ['区间列表可能不完整', 'Interval list may be incomplete'],
+      none: ['无', 'None'], reviews: ['主动回看（含重叠）', 'Requested rereads incl. overlaps'],
       inputTokens: ['累计输入 Token', 'Total input tokens'], outputTokens: ['累计输出 Token', 'Total output tokens'],
       replayRequests: ['含声画回放的请求', 'Requests replaying media'], replayedFrames: ['历史回放帧数', 'Frames replayed'],
       replayedAudioSeconds: ['历史回放音轨累计（秒）', 'Audio replayed (total s)'], mediaResults: ['新提交声画的读取', 'Reads submitting new media'],
@@ -109,9 +138,11 @@ window.__ModuleLoader__.load({
       'multiple-video': ['一次仅支持一个 MP4。没有选择或发送任何视频。', 'Only one MP4 is supported at a time. No video was selected or sent.'],
       'route-unsupported': ['本次线路或协议不匹配。请核对模型和 HTTPS Responses SSE 线路。', 'The current route or protocol did not match. Check the model and HTTPS Responses SSE route.'],
       'no-file': ['本轮无媒体文件。请附一份 MP4、WAV 或 MP3 并提问。', 'No media file this turn. Attach one MP4, WAV or MP3 and ask.'],
+      'read-restricted': ['未调用原生读取：无法保证避开禁止范围。若仍需分析，请仅附你在本地剪出的可处理片段。', 'Native read not called: it cannot guarantee staying outside the prohibited range. If you still want analysis, attach only a clip you trimmed locally to the allowed range.'],
       'file-unavailable': ['无法绑定 MP4。请核对文件后重新附上或引用。', 'Could not bind this MP4. Check it and attach or reference it again.'],
       'file-changed': ['文件身份已改变。请重新核对和授权。', 'The file changed. Check it and grant access again.'],
       'not-authorized': ['本轮未授权。请按手动授权流程放行或重新提供文件。', 'No grant for this turn. Follow the manual steps or provide the file again.'],
+      manualNotAuthorized: ['本轮未授权。请展开「手动授权与排障」选择文件；视频每轮放行，录音每次确认。', 'No grant for this turn. Select the file under Manual access and troubleshooting. Allow each video turn and confirm each recording.'],
       idle: ['未开始', 'Idle'], pending: ['请求中', 'Pending'], done: ['响应完成', 'Response complete'], error: ['失败', 'Failed'], stopped: ['已停止', 'Stopped'],
       authentication: ['鉴权失败，请检查 DSH 认证。', 'Check DSH authentication.'], 'rate-limited': ['已限流，请稍后再试。', 'Rate limited. Try later.'],
       timeout: ['请求超时，请检查网络。', 'Timeout. Check the network.'], capacity: ['容量不足', 'Capacity exceeded'], upstream: ['上游服务异常', 'Provider error'],
@@ -156,6 +187,12 @@ window.__ModuleLoader__.load({
 
     function shouldRemind(data) {
       return !data?.report?.audioOnly && data?.remind === true && data.report?.requests >= 3
+    }
+
+    function showAudioReview(data) {
+      // A previously confirmed route doesn't approve a directly attached
+      // recording; only the manual preselection has the review data or nonce.
+      return !!(data?.enabled && data.confirmed && data.route && /\.(wav|mp3)$/i.test(data.file) && (data.audioInfo || data.audioNonce))
     }
 
     // Do not let a slow offline check hide the controls that stop media.
@@ -274,36 +311,107 @@ window.__ModuleLoader__.load({
       return ctx.get(`remote.${service}`)
     }
 
+    function audioRanges(audio) {
+      return Array.isArray(audio) && audio.every(pair => Array.isArray(pair) && pair.length === 2 &&
+        pair.every(Number.isFinite) && pair[0] >= 0 && pair[0] < pair[1]) ? audio : null
+    }
+
+    function formatRanges(audio, t) {
+      const ranges = audioRanges(audio)
+      return ranges ? ranges.map(([from, to]) => `${from}–${to}`).join(' · ') || t('none') : t('unknown')
+    }
+
     function reportRows(report, t) {
       const audioOnly = report.audioOnly === true
       const fields = audioOnly ? {calls: 'originals'} : {calls: 'calls', reviews: 'reviews', frames: 'frames', audio: 'audio'}
-      const ranges = Array.isArray(report.audio) && report.audio.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite))
-        ? report.audio.map(([from, to]) => `${from}–${to}`).join(' · ') || t('none') : t('unknown')
       return Object.entries({requests: 'requests', completed: 'completed', ...fields, inputTokens: 'inputTokens', outputTokens: 'outputTokens'})
-        .map(([key, label]) => [label, key === 'audio' ? ranges : Number.isFinite(report[key]) ? report[key] : t('unknown')])
+        .map(([key, label]) => {
+          const value = key === 'audio' || key === 'frames' ? report.videoEvidence?.[key] : report[key]
+          if (key === 'audio') {
+            const ranges = formatRanges(value, t)
+            return [label, report.videoEvidence?.truncated === true && audioRanges(value)?.length ? `${ranges} · ${t('limitedIntervals')}` : ranges]
+          }
+          return [label, Number.isFinite(value) ? value : t('unknown')]
+        })
     }
 
-    function reportLabel(report) {
-      const label = {completed: 'done', failed: 'error', idle: 'idle', stopped: 'stopped', pending: 'pending'}
-      if (report.fallback) return 'restored'
-      if (report.status !== 'completed' || report.audioOnly) return Object.hasOwn(label, report.status) ? label[report.status] : 'unknown'
-      return videoSubmission(report)
+    const responseLabels = {completed: 'done', failed: 'error', idle: 'idle', stopped: 'stopped', pending: 'pending'}
+    const videoReasons = {
+      authentication: ['authReason', 'nextAuth'], 'rate-limited': ['limitedReason', 'nextLater'],
+      decode: ['decodeReason', 'nextCheck'], 'video-rejected': ['rejectedVideoReason', 'nextProvider'], timeout: ['timeoutReason', 'nextRefresh'],
     }
-    function videoSubmission(report) {
-      const sound = Array.isArray(report.audio) && report.audio.length > 0
-      if (report.frames > 0) return sound ? 'bothTracks' : 'framesOnly'
-      if (sound) return 'soundOnly'
-      if (report.metadataCount > 0) return 'metadataOnly'
-      return report.calls === 0 ? 'notCalled' : 'noMedia'
+    const historicalAudioReasons = {'audio-limit':'audioLimitReason', 'audio-invalid':'audioInvalidReason', 'audio-rejected':'rejectedAudioReason'}
+
+    function reportFeedback(report, {previous = false, manual = false, allowClip = true} = {}) {
+      const unsettled = (report.running === true && !['failed','stopped'].includes(report.status)) || report.status === 'pending' ||
+        !!report.activeStage || report.ordinary?.status === 'pending' || !!report.ordinary?.activeStage
+      const active = !previous && unsettled
+      const reasonInfo = Object.hasOwn(videoReasons, report.reason) ? videoReasons[report.reason] : []
+      const historicalAudioReason = Object.hasOwn(historicalAudioReasons, report.reason) ? historicalAudioReasons[report.reason] : null
+      const reason = (report.audioOnly && !previous ? report.reason : historicalAudioReason ?? reasonInfo[0] ?? report.reason) || null
+      const result = (labels, next) => ({labels: labels.filter(Boolean), next: previous ? null : next ?? null, active, reason})
+      if (report.audioOnly) {
+        const label = previous && unsettled ? 'unknown' : Object.hasOwn(responseLabels, report.status) ? responseLabels[report.status] : 'unknown'
+        return result([label])
+      }
+      // The raw counters include dispatched batches that may never have received
+      // a complete response. Use only the verified evidence for outcome labels.
+      const evidence = report.videoEvidence
+      const frames = Number.isSafeInteger(evidence?.frames) && evidence.frames > 0
+      const sound = audioRanges(evidence?.audio)?.length > 0
+      const track = frames ? (sound ? 'bothTracks' : 'framesOnly') : sound ? 'soundOnly' : null
+      const confirmed = track ?? (evidence?.outcome === 'metadata_only' ? 'metadataConfirmed' : null)
+      const uncertain = evidence?.uncertain === true || evidence?.outcome === 'uncertain'
+      const clip = !allowClip ? null : report.automatic === false ? (manual ? 'nextManualClip' : 'nextGrantedClip') : 'nextClip'
+      const strict = report.nativeOnly === true && report.status === 'failed' && 'noOrdinary'
+
+      if (report.fallback === true) {
+        if (!(Number.isSafeInteger(report.ordinary?.requests) && report.ordinary.requests > 0)) {
+          return result(['fallbackUnconfirmed', confirmed, uncertain && 'readUnknown'], 'nextRefresh')
+        }
+        const ordinaryActive = !previous && (active || report.running === true)
+        const ordinaryNext = ordinaryActive ? 'nextWait' : report.ordinary.status === 'completed' ? 'nextOrdinary' : 'nextRefresh'
+        const ordinaryIncomplete = ['failed','stopped'].includes(report.ordinary.status) && 'ordinaryIncomplete'
+        return result(['restored', ordinaryIncomplete, confirmed, uncertain && !ordinaryActive && 'readUnknown'], ordinaryNext)
+      }
+      if (unsettled) return result([active ? 'videoWorking' : 'readUnknown', confirmed], 'nextWait')
+      if (report.status === 'stopped') return result(['stopped', confirmed, uncertain && 'readUnknown'], 'nextRefresh')
+      if (uncertain) return result(['readUnknown', confirmed, strict], 'nextRefresh')
+      if (report.status === 'failed' || evidence?.failed === true || evidence?.outcome === 'failed') {
+        return result([confirmed ? 'readIncomplete' : 'readFailed', confirmed, strict], reasonInfo[1] ?? 'nextRefresh')
+      }
+      if (track) return result([track])
+      if (evidence?.outcome === 'metadata_only') return result(['metadataOnly'], clip)
+      if (evidence?.outcome === 'not_called') return result(['notCalled'], clip)
+      if (evidence?.outcome === 'not_attempted') return result(['notAttempted'], clip)
+      return result(['readUnknown'], 'nextRefresh')
     }
 
-    function Report({report, previous, t}) {
+    function panelNotice(data, t) {
+      if (data.mode === 'manual' && data.hint === 'not-authorized') return t('manualNotAuthorized')
+      if (data.hint && Object.hasOwn(copy, data.hint)) return t(data.hint)
+      return data.reportNotice === true && data.report?.videoEvidence ? '' : data.notice
+    }
+
+    function showFirstUse(data) {
+      return !data || (data.enabled && data.mode === 'auto' && !data.file && !data.report && !data.previousReport && !data.hint && !data.notice)
+    }
+
+    function allowClipSuggestion(data) {
+      if (!data?.enabled || !data.report) return false
+      // The Host may retain report evidence after a stop, revocation or route
+      // change. Only suggest providing a clip for a current automatic outcome,
+      // or asking about an explicitly granted file that is still ready.
+      if (data.report.automatic === true) return data.reportNotice === true
+      return data.report.automatic === false && data.confirmed === true && data.armed === true && /\.mp4$/i.test(data.file)
+    }
+
+    function Report({report, previous, manual, allowClip, snapshotOnly, nextCovered, t}) {
       if (!report) return h('p', null, t('empty'))
       const count = value => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:3}) : t('unknown')
       const label = key => Object.hasOwn(copy, key) ? t(key) : t('unknown')
       const stage = key => label(key === 'decode' ? 'decodeStage' : key)
-      const summaries = new Set([reportLabel(report)])
-      if (!report.audioOnly && report.requests) summaries.add(videoSubmission(report))
+      const {labels, next, reason, active} = reportFeedback(report, {previous, manual, allowClip})
       const row = ([key, value]) => h('div', {key}, h('dt', null, t(key)), h('dd', null, value))
       const details = ['mediaResults','replayRequests','replayedFrames','replayedAudioSeconds','newMediaBytes','replayedMediaBytes','decodeRuns','reuseHits']
       const timingRows = (value, name, keys) => h('div', {className:'timings'}, h('strong', null, t(name)),
@@ -311,15 +419,18 @@ window.__ModuleLoader__.load({
           Number.isFinite(value?.[key]) ? `${count(value[key])} ms` : t('unknown'))))))
       const usage = data => `${count(data.requests)} / ${count(data.inputTokens)} / ${count(data.outputTokens)}`
       return h('section', null,
-        h('strong', null, t(previous ? 'previous' : 'usage'), ' · ', report.audioOnly === true && `${t('standalone')} · `, [...summaries].map(label).join(' · ')),
-        report.reason && h('p', {className:'warning'}, [report.stage && stage(report.stage), label(report.reason)].filter(Boolean).join(' · ')),
-        report.activeStage && h('p', {role:'status'}, stage(report.activeStage)),
-        report.ordinary?.activeStage && h('p', {role:'status'}, `${t('fallbackTimings')} · ${stage(report.ordinary.activeStage)}`),
-         !previous && (report.activeStage || report.ordinary?.activeStage) &&
-           h('progress', {'aria-label':stage(report.activeStage || report.ordinary.activeStage)}),
+        h('strong', null, t(previous ? 'previous' : 'usage'), ' · ', report.audioOnly === true && `${t('standalone')} · `, labels.map(label).join(' · ')),
+        reason && h('p', {className:'warning'}, [report.stage && stage(report.stage), label(reason)].filter(Boolean).join(' · ')),
+        next && !snapshotOnly && !nextCovered && h('p', null, t(next)),
+        active && !snapshotOnly && report.activeStage && h('p', {role:'status'}, stage(report.activeStage)),
+        active && !snapshotOnly && report.ordinary?.activeStage && h('p', {role:'status'}, `${t('fallbackTimings')} · ${stage(report.ordinary.activeStage)}`),
+        active && !snapshotOnly && (report.activeStage || report.ordinary?.activeStage) &&
+          h('progress', {'aria-label':stage(report.activeStage || report.ordinary.activeStage)}),
         h('dl', null, ...reportRows(report, t).map(row)),
         h('details', null, h('summary', null, t('diagnostic')),
           h('dl', null, ...details.filter(key => Number.isFinite(report[key])).map(key => row([key, count(report[key])])),
+             !report.audioOnly && row(['attemptedFrames', count(report.frames)]),
+             !report.audioOnly && row(['attemptedAudio', formatRanges(report.audio, t)]),
             report.lastUsage && row(['latestUsage', `${count(report.lastUsage.inputTokens)} / ${count(report.lastUsage.outputTokens)}${report.lastUsage.replay ? t('latestReplay') : ''}`]),
             report.ordinary && row(['fallbackUsage', usage(report.ordinary)]), report.total && row(['wholeTurn',usage(report.total)])),
           timingRows(report.timings,'nativeTimings', ['decode','waiting','parameters','execute','answer','response', ...(report.audioOnly ? ['approval'] : [])]),
@@ -477,10 +588,11 @@ window.__ModuleLoader__.load({
       const button = (key, action, props) => h('button', {type: 'button', disabled: busy || !action, onClick: () => run(action), ...props}, t(key))
       const row = (...children) => h('div', {className: 'row'}, ...children)
       const p = key => h('p', null, t(key))
-      const route = data?.route
-      const manual = data?.mode === 'manual'
-      const confirmed = data?.confirmed && route
-      const validNonce = typeof data?.nonce === 'string' && /^[a-f0-9]{12}$/.test(data.nonce)
+       const route = data?.route
+       const manual = data?.mode === 'manual'
+       const confirmed = data?.confirmed && route
+       const validNonce = typeof data?.nonce === 'string' && /^[a-f0-9]{12}$/.test(data.nonce)
+       const notice = data && panelNotice(data, t)
       return h(React.Fragment, null,
         h('style', null, css),
         h('button', {type: 'button', className: 'astra-media-open', 'aria-haspopup': 'dialog', onClick: () => {
@@ -506,12 +618,12 @@ window.__ModuleLoader__.load({
                h('button', {type: 'button', onClick: () => dialog.current.close()}, t('close'))),
              row(button('stop', 'stop', {disabled: safetyDisabled || statusState === 'cold'}), button('revoke', 'revoke', {disabled: safetyDisabled || statusState === 'cold'}))),
            !busy && typeof actionFeedback?.localCheck === 'boolean' && h('strong', {role: 'status', className: actionFeedback.localCheck ? undefined : 'warning'}, t(actionFeedback.localCheck ? 'localPass' : 'localFail')),
-           (busy || data || !statusError) && h('p', {role: 'status'}, busy ? t('busy') : data ? `${t('updated')} ${time} · ${t(data.enabled ? data.mode : 'disabled')}\n${data.hint && Object.hasOwn(copy,data.hint) ? t(data.hint) : data.notice}` : t(statusState === 'cold' ? 'coldSession' : 'modeHint')),
+            (busy || data || !statusError) && h('p', {role: 'status'}, busy ? t('busy') : data ?
+              [`${t('updated')} ${time} · ${t(data.enabled ? data.mode : 'disabled')}`, notice].filter(Boolean).join('\n') : t(statusState === 'cold' ? 'coldSession' : 'modeHint')),
            statusError && h('div', {role:'alert'}, p('liveUnavailable'), button('refresh', 'status')),
            actionFeedback?.notice && actionFeedback.notice !== data?.notice && h('p', {role:'status'}, actionFeedback.notice),
            actionFeedback?.error && h('p', {role:'alert'}, actionFeedback.error),
-           (!data || (data.enabled && !manual && !data.file && !data.report)) && h('div', null, h('strong', null, t('start')),
-             p('exampleVideo'), p('quickAudio')),
+            showFirstUse(data) && h('div', null, h('strong', null, t('start')), p('exampleVideo'), p('noSetup'), p('quickAudio')),
            busy && h('progress', {'aria-label': t('busy')}), (busy || actionFeedback?.error) && p('fallback'),
            shouldRemind(data) && h('p', {className: 'warning', role: 'status'}, t('reminder')),
           data && h('details', null, h('summary', null, t('settings')), p('prefs'),
@@ -519,10 +631,12 @@ window.__ModuleLoader__.load({
               button('auto', 'auto', {'aria-pressed': !manual}), button('manual', 'manual', {'aria-pressed': manual}),
               button('remind', data.remind ? 'remind-off' : 'remind-on', {'aria-pressed': data.remind})), p('reminderRule')),
           data && !data.enabled && button('enable', 'enable'),
-          data?.enabled && confirmed && /\.(wav|mp3)$/i.test(data.file) && (path.trim()
-            ? h('p', {role: 'status', className: 'warning'}, t('replacing'))
-            : h(AudioReview, {key: reviewKey(data), data, t, busy})),
-           data && h(Report, {report: data.report, t}),
+           showAudioReview(data) && (path.trim()
+             ? h('p', {role: 'status', className: 'warning'}, t('replacing'))
+             : h(AudioReview, {key: reviewKey(data), data, t, busy})),
+            data?.automatic === true && data.file && h('p', null, t('currentReference'), ' · ', h('bdi', null, data.file)),
+            data && h(Report, {report: data.report, manual, allowClip: allowClipSuggestion(data),
+              snapshotOnly: statusError, nextCovered: Object.hasOwn(copy, data.hint), t}),
            data?.previousReport && h('details', null, h('summary', null, t('previous')), h(Report, {report:data.previousReport, previous:true, t})),
            data?.capabilities && h('section', null, h('strong', null, t('routeCapabilities')),
              h('dl', null, ...[['chat','chat'], ['video','video'], ['audio','audioCapability']].map(([key,label]) => h('div', {key},
@@ -534,8 +648,8 @@ window.__ModuleLoader__.load({
             route ? h('p', {dir: 'ltr'}, `${route.provider} · ${route.model}\n${route.baseURL}/responses\nResponses HTTP SSE`) : p('noRoute'),
              confirmed ? row(t('confirmed'), button('unconfirm', 'unconfirm'), p('unconfirmHint')) : route && row(button('confirm', validNonce ? `confirm ${data.nonce}` : null), p('routeOnly'))),
           data?.enabled && confirmed && h('section', null, h('strong', null, t('file')),
-            /\.mp4$/i.test(data.file) && h('p', null, h('bdi', null, data.file), ' · ', t(data.armed ? 'ready' : 'paused')),
-            /\.mp4$/i.test(data.file) && !data.armed && button(manual ? 'watch' : 'resume', 'watch', {className: 'primary'}),
+             data.automatic !== true && /\.mp4$/i.test(data.file) && h('p', null, h('bdi', null, data.file), ' · ', t(data.armed ? 'ready' : 'paused')),
+             data.automatic !== true && /\.mp4$/i.test(data.file) && !data.armed && button(manual ? 'watch' : 'resume', 'watch', {className: 'primary'}),
             p('drop'), h('p', null, t('path')),
             row(h('input', {type: 'text', spellCheck: false, autoComplete: 'off', disabled: busy, 'aria-label': t('path'), placeholder: t('example'), value: path, onChange: event => setPath(event.target.value)}),
               button(!line ? 'select' : /\.mp4"$/i.test(line) ? 'grant' : 'choose', line, {className: 'primary'})),

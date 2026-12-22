@@ -2,11 +2,11 @@
 
 让 GPT-6.3 Astra 在当前对话中看视频、听录音。附上一个 MP4，就能问「画面切换时，旁白说了什么？」
 
-**[下载 Windows x64 版](https://github.com/tiank01/dsh-astra-native-media/releases/latest)** · [使用手册](astra-native-media/README.md) · [0.3.0-alpha.3 更新说明](RELEASE.md) · [后续计划](ROADMAP.md) · [反馈问题](https://github.com/tiank01/dsh-astra-native-media/issues)
+**[下载 0.3.0 · Windows x64](https://github.com/tiank01/dsh-astra-native-media/releases/tag/v0.3.0)** · [使用手册](astra-native-media/README.md) · [更新说明](RELEASE.md) · [验证范围](ROADMAP.md) · [反馈问题](https://github.com/tiank01/dsh-astra-native-media/issues)
 
-适用于 **DeepSeek Harness Desktop `0.3.0-rc.4`** 的本地标准模式主会话。**主分支源码为 `0.3.0-beta.1`，未发布安装包；公开下载仍是 `0.3.0-alpha.3`**，不是稳定版。由 AI 制作，非 DeepSeek 或 DeepSeek Harness 官方插件。
+插件版本 **0.3.0**，适用于 **DeepSeek Harness Desktop `0.3.0-rc.4`** 的本地标准模式主会话。由 AI 制作，非 DeepSeek 或 DeepSeek Harness 官方插件。
 
-beta.1 修复空白会话的本地自检反馈，以及已选视频被误提示为未选中的问题。混合媒体、明确禁止外发、仅要求计算文件校验值等场景不启动原生读取。会话压缩后需重新授权。[本次验证范围](ROADMAP.md#主分支验证范围)
+**没读到声画？** 发送 `/astra status` 查看是未调用、仅查元数据、读取失败还是已转普通流程。0.3.0 将有完整响应的帧和音频区间与已派发的数据分开显示。结果不明时不要立即重发。会话压缩后需重新授权。
 
 ## 哪些内容会发给服务商？
 
@@ -21,7 +21,7 @@ beta.1 修复空白会话的本地自检反馈，以及已选视频被误提示�
 ## 安装
 
 1. 在发布页的 **Assets** 下载 Windows x64 安装 ZIP 和对应的 `.zip.sha256`，不要选 **Source code**。按[校验与升级说明](RELEASE.md#安装与回退)核对后解压。升级时先撤销授权并移除旧版注册。
-2. 打开「插件 → 添加插件」，选择解压后的 `astra-native-media` 文件夹，里面应有 `package.json` 和 `cordis.patch.yml`。安装后不要移动它。
+2. 打开「插件 → 添加插件」，选择解压后的 `astra-native-media` 文件夹，里面应有 `package.json` 和 `cordis.patch.yml`。安装后不要移动它。升级时保留旧目录，从系统托盘退出 DSH 再重新打开。
 3. 安装后直接提问。**输入框下方的按钮默认隐藏**，可在插件详情打开。默认无需另装 Python、PyAV 或 FFmpeg。可发送 `/astra check` 检查本地解码，不调用模型。
 
 ## 第一次提问
@@ -49,6 +49,6 @@ beta.1 修复空白会话的本地自检反馈，以及已选视频被误提示�
 
 ## 开发与许可
 
-[插件源码](astra-native-media/)无需编译。用 Node.js 24 运行 `node --test tests/panel.test.mjs`，检查面板命令、视频意图识别和录音确认。[构建与校验](RELEASE.md#构建与校验)及现有打包脚本针对 alpha.3，请在对应发行标签使用，不适用于主分支的 beta.1。
+[插件源码](astra-native-media/)无需编译。用 Node.js 24 运行 `node --test tests/panel.test.mjs`，检查面板命令、视频意图识别和录音确认。按[构建与校验](RELEASE.md#构建与校验)从正式标签重建安装包。
 
 [MIT 许可证](LICENSE) · [第三方通告](astra-native-media/NOTICE.txt)

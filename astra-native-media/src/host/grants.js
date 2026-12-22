@@ -104,10 +104,21 @@ const deniedRead = new RegExp(`${mediaNegation}${readModifiers}(?:(?:把|将)${m
 const deniedRemote = new RegExp(`${mediaNegation}${readModifiers}(?:(?:把|将|让)${mediaObject}${readModifiers})?(?:上网|联网|出境|对外提供|(?:在|用)?云端(?:分析|处理|读取|解码))`, 'iu')
 const restrictedLocal = new RegExp(`^(?:请|要求|必须)?${mediaObject}?限(?:在|于)?(?:本[地机]|离线)(?:处理|读取|解码|运行|$)`, 'iu')
 const refusedRemote = /\b(?:no\s+(?:network|internet|cloud)|(?:remotely|over (?:the )?network)\s+is\s+(?:not allowed|prohibited)|keep (?:this|the) (?:file|audio|recording|video|attachment) on (?:this|my) (?:machine|device))\b/iu
+const readPoint = '第?[0-9一二两三四五六七八九十]{1,6}(?:[:：][0-9]{1,2}){0,2}(?:秒|分钟|段)?'
+const readRegion = `(?:(?:视频|画面|录音|音频)的?)?(?:(?:前半|后半|中间)(?:这段|这一段|段|部分)?|前面|后面|开头|结尾|片头|片尾|(?:最前|最后|前|后|第)[0-9一二两三四五六七八九十]{1,6}(?:秒|分钟|段)|${readPoint}(?:[-–—至到]${readPoint}(?:之间|以外|内)?|内|前|后|以外)|(?:片内)?(?:声音|音轨|画面))(?:的?(?:视频|片段|内容|画面|声音))?`
+const readVerb = '(?:读取|访问|观看|播放|解码|抽帧|分析|看|听|读)'
+// Require an explicit prohibition directly governing a range or track. A
+// positive remainder may follow immediately (不要读前半段只看后半段).
+const rangeDenial = '(?:请)?(?:不要|禁止|不许|不得|不允许|勿|(?<!能)不能|(?<![区识分差特类级个判辨告])别)(?:去|尝试|再)?'
+const nextReadClause = `(?=$|(?:但|而)?(?:只|仅)(?:需|要|能)?${readVerb})`
+const readExclusion = new RegExp(`(?:${rangeDenial}${readVerb}${readRegion}|${readRegion}${rangeDenial}${readVerb})${nextReadClause}`, 'u')
+const englishReadExclusion = /^(?:please\s+)?(?:do not|don['’]t|must not|never|cannot|can['’]t)\s+(?:read|access|watch|play|listen to|decode|analy[sz]e)\s+(?:the\s+)?(?:(?:first|last)\s+(?:\d{1,6}\s+(?:seconds?|minutes?)|half)|middle(?: section)?|audio track|sound|video frames)\.?$/iu
+const refusalClauses = /[，,；;。！？!?\r\n]+/u
 
 // Only discard exact fallback clauses, not a refusal in the same message.
 export function videoRefusal(text) {
   text = text.replace(videoPath, ' ')
+  if (text.split(refusalClauses).some(clause => englishReadExclusion.test(clause.trim()) || readExclusion.test(clause.replace(/\s+/gu, '')))) return true
   const clauses = text.replace(/\s+/gu, '').replaceAll('能不能', '能否').split(/[，,；;。！？!?]/u)
   return clauses.some(clause => {
     if (/^(?:不要|不用|禁止)(?:回退|用普通工具|用脚本抽帧)$/u.test(clause)) return false
@@ -201,6 +212,36 @@ export function autoVideo(content) {
   }
   if (!request || /[\p{Cc}\p{Cf}]/u.test(request.name) || videoRefusal(prose) || videoNonTask(prose) || videoFileTask(text)) return
   return request
+}
+
+// A scoped explanation is allowed only for an otherwise eligible single MP4.
+// The simplified text is a classification probe, never a grant or a rewrite.
+export function restrictedVideoRead(content) {
+  const text = content.filter(p => p.type === 'text').map(p => p.text).join('\n')
+  if (!(text.includes('@') && /\.mp4/iu.test(text)) && !content.some(p => p.type === 'file' && extension(p.attachment?.name) === 'mp4')) return false
+  if (/`|^\s*[>\/]/mu.test(text) || videoFileTask(text, anyFileRef)) return false
+  const chips = fileChips(text, anyFileRef)
+  const prose = chips.reduce((value, chip) => value.replace(chip.marker, ' '), text)
+  if (!videoRefusal(prose) || /(?:普通|本地)工具|脚本|(?:在)?本[地机](?:裁剪|裁出|剪出|剪辑|截取)|\b(?:ordinary|local) tools?\b|\b(?:ffmpeg|script)\b/iu.test(prose)) return false
+  let matched = false
+  const remaining = prose.split(refusalClauses).map(clause => {
+    if (englishReadExclusion.test(clause.trim())) { matched = true; return '' }
+    // Remove only the range exclusion, keeping the actual task on either side.
+    // Regex matching ignores spaces, but the remainder keeps its original words.
+    const compact = clause.replace(/\s+/gu,'')
+    const match = readExclusion.exec(compact)
+    if (!match) return clause
+    matched = true
+    let first, last, at = 0
+    for (let i = 0; i < clause.length; i++) {
+      if (/\s/u.test(clause[i])) continue
+      if (at === match.index) first = i
+      if (++at === match.index + match[0].length) { last = i + 1; break }
+    }
+    return clause.slice(0, first) + ' ' + clause.slice(last)
+  }).join('，')
+  if (!matched || videoRefusal(remaining)) return false
+  return !!autoVideo([...content.filter(p => p.type !== 'text'), {type:'text', text:[...chips.map(c => c.marker), remaining].join(' ')}])
 }
 
 export function audioRefusal(text) {
@@ -365,29 +406,30 @@ export function redactHandles(ctx, session, body, keep, hideVideo = false, histo
     const explicit = command({type: 'user/message', surfaceOp: 'append', data: msg})?.files
     const recording = recordingRequest(msg.content)
     const rejected = rejectedVideoInput(msg.content)
+    const restricted = !rejected && restrictedVideoRead(msg.content)
     const refused = !recording && audioRefusal(msg.content.filter(p => p.type === 'text').map(p => p.text).join('\n'))
-    if (recording || refused || rejected) {
+    if (recording || refused || rejected || restricted) {
       // Scope these replacements to the recorded request text. A later normal
       // file operation on the same file must retain its own Desktop reference.
       const refs = new Map()
       const wire = msg.content.map(p => {
         if (p.type === 'text') {
-          for (const {path,marker} of rejected ? fileChips(p.text, anyFileRef) : recording ? fileChips(p.text) : []) if (rejected || recordingFormat(path)) {
-            refs.set(marker, rejected ? '[Rejected local file reference]' : '[Local audio reference; access requires a current grant.]')
+          for (const {path,marker} of rejected || restricted ? fileChips(p.text, anyFileRef) : recording ? fileChips(p.text) : []) if (rejected || restricted || recordingFormat(path)) {
+            refs.set(marker, rejected ? '[Rejected local file reference]' : restricted ? '[本轮未授权的本地 MP4 引用]' : '[Local audio reference; access requires a current grant.]')
           }
           return p.text
         }
         if (p.type !== 'file') return ''
         const marker = ctx.llm.fileRequestText(p.attachment)
-        if (marker && (rejected || recordingFormat(p.attachment.name))) refs.set(marker,
-          rejected ? '[Rejected local attachment]' : '[Local audio attachment; access requires a current grant.]')
+        if (marker && (rejected || restricted || recordingFormat(p.attachment.name))) refs.set(marker,
+          rejected ? '[Rejected local attachment]' : restricted ? '[本轮未授权的本地 MP4 附件]' : '[Local audio attachment; access requires a current grant.]')
         return marker
       }).join('')
-      if (rejected) {
+      if (rejected || restricted) {
         occurrences ??= userOccurrences(messages,body.input)
         const item = occurrences.get(msg)
         if (item && wireText(item) === wire) rejectedItems.set(item,refs)
-        else if (refs.size) unmatchedRejected.set(wire,refs)
+        else if (rejected && refs.size) unmatchedRejected.set(wire,refs)
       } else if (refs.size) scopedMarkers.set(wire,refs)
     }
     if ((historicVideo && autoVideo(msg.content)?.paths.length) || (hideVideo && multipleVideos(msg.content))) {

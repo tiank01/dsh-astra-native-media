@@ -91,6 +91,16 @@ function hasMediaHistory(body) {
     (Array.isArray(item.content) && item.content.some(part => ['input_video_reference', 'input_audio'].includes(part.type))))
 }
 
+const unreadVideoGuidance = '问题若依赖声画，未取得时请简短说明实际情况：未调用、仅取得元数据、读取失败或未返回所需内容。不要推测缺失内容或仅为补读而改用普通工具；若仍需核实，给出一个下一步，例如请用户重新附上 MP4 并指明片段。'
+
+function fallbackGuidance(reason) {
+  const [cause, next] = reason === 'decode' ? ['本次原生视频解码失败。', '重新提供可播放的 MP4'] :
+    reason === 'capacity' ? ['本次原生视频请求超过线路容量。', '重新附上 MP4 并指定更短的片段'] :
+      ['当前线路未接受本次原生视频请求。', '核对当前 Astra 线路']
+  return `${cause}本轮已回到普通模式，不表示已经执行普通工具。请简述原因，依据已有资料回答；若仍需核实，可请用户${next}。` +
+    '仅在用户明确要求使用普通工具且确有必要时，才有限使用现有工具。遵守用户限制，不自行安装依赖、不反复试探、不额外上传原件或衍生内容；普通工具结果不是原生声画。'
+}
+
 // LOOP options are frozen; request-headers permits header edits only. Retain
 // neither object. Scope the HTTP shim to the adapter's iterator, not consumers.
 export function transport(ctx, isLoop, ensure, current, forget, target = offlineRoute, preview) {
@@ -261,9 +271,8 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
       let guidance, anchor, firstVideo
       const route = {provider: state.provider, model: state.model, baseURL: state.endpoint}
       const human = ['user', 'tool'].includes(state.latest?.role) && state.messages.findLast(m => m.role === 'user' && !desktopContext(m))
-      function startOrdinary() {
-        if (human?.source?.kind !== 'user' || !human.id) return
-        const phase = preview?.ordinaryReport(agent, human.id, route)
+      const ordinaryPhase = () => human?.source?.kind === 'user' && human.id ? preview?.ordinaryReport(agent, human.id, route) : undefined
+      function startOrdinary(phase) {
         if (!phase) return
         state.ordinary = phase
         state.ordinaryUsage = undefined
@@ -297,24 +306,28 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
       // Leave clean chat untouched. Schema removal alone never attaches a
       // plugin cancellation signal to an otherwise unrelated HTTP request.
       const redacted = !grant && redactHandles(ctx, agent.session, body, undefined, !!guidance?.blockedVideo, !!guidance?.historical)
-      if (!grant && !entry.automatic && !guidance && !hasMediaHistory(body) && !entry.history.hasRetired(body) && !redacted) {
-        startOrdinary()
+      const phase = !grant && ordinaryPhase()
+      const cleanOrdinary = !grant && !entry.automatic && !guidance && !hasMediaHistory(body) && !entry.history.hasRetired(body) && !redacted
+      if (cleanOrdinary && !phase?.guidance) {
+        startOrdinary(phase)
         return previous(input, init)
       }
-      const staleTail = entry.history.filter(body, chain)
+      const staleTail = !cleanOrdinary && entry.history.filter(body, chain)
       const headers = new Headers(init?.headers ?? request?.headers)
       headers.delete('content-length')
       if (!grant) {
-        chain.withoutMedia(body, false)
+        if (!cleanOrdinary) chain.withoutMedia(body, false)
         if (guidance?.blockedVideo) for (const item of body.input) {
           if (item.role !== 'user') continue
           if (typeof item.content === 'string') item.content = redactVideoChips(item.content)
           else for (const part of item.content ?? []) if (part.type === 'input_text') part.text = redactVideoChips(part.text)
         }
-        if (guidance) body.instructions = [body.instructions, guidance.text, guidance.historical].filter(Boolean).join('\n')
+        if (guidance || phase?.guidance) {
+          body.instructions = [body.instructions, guidance?.text, guidance?.historical, phase?.guidance].filter(Boolean).join('\n')
+        }
         if (guidance?.historical) body.store = false
         state.sent = true
-        startOrdinary()
+        startOrdinary(phase)
         return previous(input, { ...init, headers, body: JSON.stringify(body), ...(guidance?.historical && {redirect:'error'}) })
       }
       if (!state.audio && !entry.automatic) {
@@ -376,11 +389,14 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
         entry.history.filter(plain, cleanChain)
         cleanChain.withoutMedia(plain)
         redactHandles(ctx, agent.session, plain)
-        plain.instructions = [plain.instructions, reason === 'decode' ? '本次原生视频解码失败。' : '当前线路未接受本次原生视频请求。',
-          '请继续用现有普通工具处理用户明确要求的内容，例如本地按需抽帧；遵守用户限制，不额外上传原件，不把替代结果说成原生读取。'].filter(Boolean).join('\n')
+        const guidance = fallbackGuidance(reason)
+        plain.instructions = [plain.instructions, guidance].filter(Boolean).join('\n')
         const ordinarySignal = AbortSignal.any([state.signal, init?.signal ?? request?.signal].filter(Boolean))
         ordinarySignal.throwIfAborted()
-        startOrdinary()
+        const phase = ordinaryPhase()
+        // The existing ordinary phase is scoped to this human turn and route.
+        if (phase) phase.guidance = guidance
+        startOrdinary(phase)
         return previous(input, {...init, headers, body: JSON.stringify(plain), signal:ordinarySignal, redirect: 'error'})
       }
       if (state.audio) {
@@ -414,7 +430,10 @@ export function transport(ctx, isLoop, ensure, current, forget, target = offline
         throw Error('Unverified automatic video source text')
       }
       redactHandles(ctx, agent.session, body, state.audio && body.input.at(-1 - state.audio.context.length), !!automatic)
-      if (automatic) redactAutomaticVideoPaths(state.messages, body, anchor.userItem)
+      if (automatic) {
+        redactAutomaticVideoPaths(state.messages, body, anchor.userItem)
+        if (!chain.nativeOnly) body.instructions = [body.instructions, unreadVideoGuidance].filter(Boolean).join('\n')
+      }
       const payload = JSON.stringify(body)
       await check()
       signal.throwIfAborted()

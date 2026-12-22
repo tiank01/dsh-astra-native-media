@@ -3,7 +3,6 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import re
 import zipfile
 
 
@@ -11,8 +10,7 @@ def build(root):
     plugin = root / 'astra-native-media'
     manifest = json.loads((plugin / 'package.json').read_text(encoding='utf-8'))
     version = manifest['version']
-    # A single approved alpha build, not a general prerelease pattern.
-    approved = version == '0.3.0-alpha.3' or re.fullmatch(r'\d+\.\d+\.\d+', version)
+    approved = version == '0.3.0'
     if not approved or manifest['license'] != 'MIT':
         raise ValueError('Expected an approved MIT release')
     files = ['package.json', *manifest['files']]
