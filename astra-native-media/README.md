@@ -1,4 +1,4 @@
-# Astra 原生音视频 · 0.3.0
+# Astra 原生音视频 · 0.3.1
 
 **附一个 MP4，直接提问。** 例如「把里面的操作步骤列出来」。无需先自检或检测线路。Astra 自行决定是否读取视频；按需提交给当前服务商的画面和声音可能计费。
 
@@ -10,7 +10,7 @@
 
 请一次只提供一份媒体，不要混合视频和录音。MOV、MKV、WebM 和多视频对比未开放。
 
-在 DeepSeek Harness（DSH）当前对话中看视频、听录音。适用于 Windows x64、DSH Desktop `0.3.0-rc.4`、标准模式下的本地主会话，不支持远程工作目录或子任务继承。由 AI 制作，非官方插件。
+在 DeepSeek Harness（DSH）当前对话中看视频、听录音。适用于 Windows x64、DSH Desktop `0.3.0-rc.4` 或 `0.3.0-rc.5`、标准模式下的本地主会话，不支持远程工作目录或子任务继承。由 AI 制作，非官方插件。
 
 [安装与升级](#安装与升级) · [直接看视频](#直接看视频) · [手动视频与独立录音](#手动视频与独立录音) · [状态与控制](#状态与控制) · [排查问题](#排查问题)
 
@@ -27,8 +27,8 @@
 
 ## 安装与升级
 
-1. 从[发行页](https://github.com/tiank01/dsh-astra-native-media/releases/tag/v0.3.0)下载 Windows x64 ZIP 和同名 `.sha256`，不要选 Source code。运行 `Get-FileHash .\astra-native-media-0.3.0-win-x64.zip -Algorithm SHA256`，核对一致后解压到新目录，**不要覆盖旧版**。
-2. **升级时**先结束正在处理的任务，发 `/astra unconfirm` 撤销本会话授权，再从「插件」移除旧包注册，保留旧目录。只停用不能解决同名冲突。
+1. 从[发行页](https://github.com/tiank01/dsh-astra-native-media/releases/tag/v0.3.1)下载 Windows x64 ZIP 和同名 `.sha256`，不要选 Source code。运行 `Get-FileHash .\astra-native-media-0.3.1-win-x64.zip -Algorithm SHA256`，核对一致后解压到新目录，**不要覆盖旧版**。
+2. **升级时**先结束正在处理的任务，旧版仍能加载时发 `/astra unconfirm` 撤销本会话授权。若已显示「不兼容」，无需开启版本豁免。再从「插件」移除旧包注册，保留旧目录。只停用不能解决同名冲突。
 3. 在「插件 → 添加插件」选解压出的 **`astra-native-media` 文件夹**（里面有 `package.json` 和 `cordis.patch.yml`），不是 ZIP 或上层目录。安装后不要移动它。升级后从系统托盘退出 DSH，再重新打开并核对原有偏好；旧授权不会恢复。
 
 **停用或卸载**：先撤销授权，在「插件」停用或移除本包，新建会话发一条不带文件的普通消息确认对话正常。**回退**：移除新版注册后，按第 3 步选择保留的旧版目录。无需删除解码环境。

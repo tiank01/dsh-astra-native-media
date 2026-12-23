@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { preview } from './src/host/preview.js'
+import { dshVersions } from './src/media/index.js'
 
 // Resolve the same Cordis schema and loop identity as the installed adapter.
 const installation = process.env.DSH_INSTALL_DIR || (process.resourcesPath && join(process.resourcesPath, 'app.asar', 'dsh'))
@@ -32,8 +33,9 @@ export const Config = z.object({
 })
 
 export function apply(ctx, config) {
-  if (process.platform !== 'win32' || process.arch !== 'x64' || host('@deepseek-ai/dsh/package.json').version !== '0.3.0-rc.4') {
-    throw Error('Astra 原生音视频仅支持 Windows x64、DSH 0.3.0-rc.4。')
+  const version = host('@deepseek-ai/dsh/package.json').version
+  if (process.platform !== 'win32' || process.arch !== 'x64' || !dshVersions.includes(version)) {
+    throw Error(`Astra 原生音视频仅支持 Windows x64、DSH ${dshVersions.join(' 或 ')}。`)
   }
   const {TypertRemoteService} = host('@deepseek-ai/dsh-typert-protocol')
   preview(ctx, host('@deepseek-ai/dsh-llm').isAgentLoopRequest, config, undefined, subscribe => {
@@ -49,5 +51,5 @@ export function apply(ctx, config) {
     new MediaStatus()
     ctx.typert.register({package:'@local/dsh-astra-native-media', face:'host', schemas:[],
       model:{services:[], events:[], objects:[]}, invocations:[statusInvocation]})
-  })
+  }, version)
 }

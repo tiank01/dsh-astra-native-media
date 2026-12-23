@@ -5,6 +5,7 @@ import { access, lstat, open, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import manifest from '../../package.json' with { type: 'json' }
 
 export const hash = value => createHash('sha256').update(value).digest('hex')
 export const MiB = 1024 ** 2
@@ -81,7 +82,8 @@ const script = fileURLToPath(new URL('./decode.py', import.meta.url))
 const childEnvKeys = ['SystemRoot', 'WINDIR', 'TMP', 'TEMP', 'TMPDIR']
 const windows = process.platform === 'win32'
 const checkTimeout = 10_000
-const dshVersion = '0.3.0-rc.4'
+// Exact alternatives only: never interpret a range or coerce host/runtime metadata.
+export const dshVersions = Object.freeze(manifest.engines.dsh.split('||').map(value => value.trim()))
 const dshSource = 'DSH 内置 Python + Windows 系统解码'
 
 class DecoderFailure extends Error {
@@ -206,7 +208,7 @@ async function canonicalFile(path, signal) {
   return entry
 }
 
-async function desktopInterpreter(signal) {
+async function desktopInterpreter(signal, hostVersion) {
   // Only the Electron host can supply this provenance. Do not use PATH,
   // workspace, DSH_HOME, or a separately downloaded per-user runtime.
   if (process.arch !== 'x64' || !process.versions.electron) throw new DecoderFailure('unconfigured')
@@ -231,7 +233,8 @@ async function desktopInterpreter(signal) {
       data = JSON.parse(buffer.toString('utf8', 0, bytesRead))
     } finally { await handle.close() }
     const version = value => typeof value === 'string' && value === value.trim() && /^\d+\.\d+\.\d+$/.test(value)
-    if (data?.desktopVersion !== dshVersion || data.platform !== 'win32' || data.arch !== 'x64' ||
+    if (!dshVersions.includes(data?.desktopVersion) || (hostVersion !== undefined && data.desktopVersion !== hostVersion) ||
+        data.platform !== 'win32' || data.arch !== 'x64' ||
         !version(data.python) || !data.python.startsWith('3.12.') ||
         !version(data.pythonPackages?.Pillow) || !version(data.pythonPackages?.numpy)) {
       throw new DecoderFailure('dsh-runtime')
@@ -245,7 +248,7 @@ async function desktopInterpreter(signal) {
   }
 }
 
-async function interpreter(configured, signal) {
+async function interpreter(configured, signal, hostVersion) {
   signal?.throwIfAborted()
   if (configured != null && typeof configured !== 'string') throw new DecoderFailure('path')
   let path = configured?.trim() || process.env.ASTRA_PYTHON?.trim()
@@ -269,15 +272,15 @@ async function interpreter(configured, signal) {
   } catch (error) {
     signal?.throwIfAborted()
     if (error instanceof DecoderFailure) throw error
-    if (!explicit && error?.code === 'ENOENT') return desktopInterpreter(signal)
+    if (!explicit && error?.code === 'ENOENT') return desktopInterpreter(signal, hostVersion)
     throw new DecoderFailure('missing')
   }
   signal?.throwIfAborted()
   return { exe }
 }
 
-async function worker(configured, args, payload, signal, { limit = 512 * MiB, timeout } = {}) {
-  const { exe, source } = await interpreter(configured, signal)
+async function worker(configured, args, payload, signal, { limit = 512 * MiB, timeout, hostVersion } = {}) {
+  const { exe, source } = await interpreter(configured, signal, hostVersion)
   signal?.throwIfAborted()
   const env = Object.fromEntries(childEnvKeys.flatMap(key => {
     const value = process.env[key]
@@ -332,7 +335,7 @@ const checkMessages = {
   ok: '本地解码自检通过。未检查 API 或模型能力。',
   cancelled: '本地解码自检已取消。',
   unconfigured: `未找到默认解码环境。${standaloneHelp}`,
-  'dsh-runtime': `DSH 内置运行时不存在或未通过本地校验。请核对是否为 Windows x64 的 DSH Desktop ${dshVersion}。${standaloneHelp}`,
+  'dsh-runtime': `DSH 内置运行时不存在或未通过本地校验。请核对是否为 Windows x64 的 DSH Desktop ${dshVersions.join(' 或 ')}，且内置运行时与宿主版本一致。${standaloneHelp}`,
   path: '解码器只接受指向本地 Python 的完整可执行文件路径；请勿使用命令、参数、网络路径或 Windows 链接。',
   missing: '找不到或无法访问所选 Python。请检查路径和权限，或重新准备独立解码环境。',
   timeout: '本地解码自检超时。请检查所选 Python，或按离线说明重建解码环境。',
@@ -368,9 +371,9 @@ export function decoderReport(result, source) {
     message:rows.join(' · ') + '\n' + checkMessage(code, source)}
 }
 
-export async function checkDecoder(executable, signal) {
+export async function checkDecoder(executable, signal, hostVersion) {
   try {
-    const { result, source } = await worker(executable, ['--check'], undefined, signal, { limit: 4096, timeout: checkTimeout })
+    const { result, source } = await worker(executable, ['--check'], undefined, signal, { limit: 4096, timeout: checkTimeout, hostVersion })
     return { ...decoderReport(result, source), ...(source && { source }) }
   } catch (error) {
     if (signal?.aborted) return { ok: false, message: checkMessages.cancelled }
@@ -379,7 +382,7 @@ export async function checkDecoder(executable, signal) {
   }
 }
 
-export function decoder(executable) {
+export function decoder(executable, hostVersion) {
   return async (file, call, signal, sha256) => {
     if (call?.type === 'audio_original') {
       throwIfAudioAborted(signal)
@@ -389,7 +392,7 @@ export function decoder(executable) {
         const before = await audioStat(file, format)
         const bytes = audioSize(before, format)
         const { result } = await worker(executable, [], JSON.stringify({ path: file, call: { type: call.type, format }, sha256 }),
-          signal, { limit: audioInlineLimit + 1024, timeout: audioTimeout })
+          signal, { limit: audioInlineLimit + 1024, timeout: audioTimeout, hostVersion })
         throwIfAudioAborted(signal)
         if (stampFor(await audioStat(file, format)) !== stampFor(before)) throw audioFailure('audio-invalid')
         if (result?.error_code === 'audio-limit') throw audioFailure('audio-limit', 'The original audio exceeds the duration or size limit')
@@ -406,7 +409,7 @@ export function decoder(executable) {
       }
     }
     signal?.throwIfAborted()
-    const { result } = await worker(executable, [], JSON.stringify({ path: file, call, sha256 }), signal, { timeout: videoTimeout })
+    const { result } = await worker(executable, [], JSON.stringify({ path: file, call, sha256 }), signal, { timeout: videoTimeout, hostVersion })
     const audio = result?.output?.audio
     if (audio && Object.hasOwn(audio, 'pcm_duration')) {
       // Keep decoder evidence available to local accounting, off the wire.

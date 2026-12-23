@@ -2,9 +2,9 @@
 
 让 GPT-6.3 Astra 在当前对话中看视频、听录音。附上一个 MP4，就能问「画面切换时，旁白说了什么？」
 
-**[下载 0.3.0 · Windows x64](https://github.com/tiank01/dsh-astra-native-media/releases/tag/v0.3.0)** · [使用手册](astra-native-media/README.md) · [更新说明](RELEASE.md) · [验证范围](ROADMAP.md) · [反馈问题](https://github.com/tiank01/dsh-astra-native-media/issues)
+**[下载 0.3.1 · Windows x64](https://github.com/tiank01/dsh-astra-native-media/releases/tag/v0.3.1)** · [使用手册](astra-native-media/README.md) · [更新说明](RELEASE.md) · [验证范围](ROADMAP.md) · [反馈问题](https://github.com/tiank01/dsh-astra-native-media/issues)
 
-插件版本 **0.3.0**，适用于 **DeepSeek Harness Desktop `0.3.0-rc.4`** 的本地标准模式主会话。由 AI 制作，非 DeepSeek 或 DeepSeek Harness 官方插件。
+插件版本 **0.3.1**，适用于 **DeepSeek Harness Desktop `0.3.0-rc.4` 或 `0.3.0-rc.5`** 的本地标准模式主会话。升级到 rc.5 后若旧版显示「不兼容」，请安装此修复版，不需要版本豁免。由 AI 制作，非 DeepSeek 或 DeepSeek Harness 官方插件。
 
 **没读到声画？** 发送 `/astra status` 查看是未调用、仅查元数据、读取失败还是已转普通流程。0.3.0 将有完整响应的帧和音频区间与已派发的数据分开显示。结果不明时不要立即重发。会话压缩后需重新授权。
 

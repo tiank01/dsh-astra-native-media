@@ -113,8 +113,9 @@ function render(view, action) {
     manual && probe, checkSummary].filter(Boolean).join('\n')
 }
 
-export function preview(ctx, isLoop, config, run = decoder(config.python), attachWatch) {
+export function preview(ctx, isLoop, config, run, attachWatch, hostVersion) {
   const {enabled, mode, remind, python} = config
+  run ??= decoder(python, hostVersion)
   const nativeOnlyVideo = () => config.nativeOnlyVideo === true || config.nativeOnlyVideo?.get?.() === true
   const audioMaxSeconds = limit(config.audioMaxSeconds, 1200)
   const audioMaxInlineBytes = limit(config.audioMaxInlineBytes, 50 * MiB)
@@ -504,7 +505,7 @@ export function preview(ctx, isLoop, config, run = decoder(config.python), attac
     } else if (action === 'status') {
       if (s.binding) await verify(agent, s, signal)
     } else if (action === 'check') {
-      const result = await checkDecoder(python, AbortSignal.any([signal, lifetime.signal]))
+      const result = await checkDecoder(python, AbortSignal.any([signal, lifetime.signal]), hostVersion)
       if (s.binding) await verify(agent, s, signal)
       const direct = enabled && eligible(agent) && ctx.tools.getAll(agent).some(t => t.name === step)
       const modeCheck = !enabled || !eligible(agent) ? '请启用插件并选择标准模式 Astra' :
@@ -512,7 +513,7 @@ export function preview(ctx, isLoop, config, run = decoder(config.python), attac
       const source = result.source || (python != null && (typeof python !== 'string' || python.trim()) ? '插件设置 python' :
         process.env.ASTRA_PYTHON?.trim() ? '环境变量 ASTRA_PYTHON' : '用户默认目录 .astra-media')
       const detail = [`本地自检 · 解释器来源：${source}`, result.message,
-        `Windows x64 · DSH 0.3.0-rc.4 · ${modeCheck} · ${s.route ? '观察到 Responses 流式请求' : '协议待识别'}`].filter(Boolean).join('\n')
+        `Windows x64 · DSH ${hostVersion ?? '未知'} · ${modeCheck} · ${s.route ? '观察到 Responses 流式请求' : '协议待识别'}`].filter(Boolean).join('\n')
       s.lastCheck = {ok:result.ok, detail}
       const snapshot = view(s, detail, busy(agent))
       return reply({...snapshot, localCheck: result.ok})

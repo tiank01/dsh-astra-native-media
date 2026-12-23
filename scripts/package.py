@@ -10,7 +10,7 @@ def build(root):
     plugin = root / 'astra-native-media'
     manifest = json.loads((plugin / 'package.json').read_text(encoding='utf-8'))
     version = manifest['version']
-    approved = version == '0.3.0'
+    approved = version == '0.3.1'
     if not approved or manifest['license'] != 'MIT':
         raise ValueError('Expected an approved MIT release')
     files = ['package.json', *manifest['files']]
